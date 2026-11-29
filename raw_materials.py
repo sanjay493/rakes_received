@@ -1,7 +1,10 @@
 """Rules of the Raw Material Status page: which rakes it shows, what a sub-commodity entry may hold, its
 summary, and which rake an entry belongs to after a new In-Bound list."""
 import re
+from datetime import datetime, timedelta
 from itertools import zip_longest
+
+BEST_MONTH_DAYS = 365  # Best monthly transit looks back this far from yesterday, as Commodity Analysis does
 
 # (section, the commodity names it takes in), in page order
 SECTIONS = (
@@ -133,3 +136,40 @@ def moved_entries(trips, previous, latest):
             if new_times:
                 moves[(rake_id, source, loaded)] = new_times[-1]
     return moves
+
+
+def _average(hours):
+    return {"avg": round(sum(hours) / len(hours), 2), "count": len(hours)}
+
+
+def monthly_transit(rows, today):
+    """{key: {"best": {"avg", "count"} or None, "current": ... or None}} from (key, received time, transit
+    hours) rows: the lowest monthly average transit time of the last year (counted from yesterday, as on
+    Commodity Analysis) and the average of today's month so far, each with its rake count."""
+    since = datetime.combine(today - timedelta(days=1 + BEST_MONTH_DAYS), datetime.min.time())
+    months = {}
+    for key, received, hours in rows:
+        if received is None or hours is None or received < since:
+            continue
+        months.setdefault(key, {}).setdefault((received.year, received.month), []).append(hours)
+    result = {}
+    for key, by_month in months.items():
+        averages = {month: _average(hours) for month, hours in by_month.items()}
+        current = by_month.get((today.year, today.month))
+        result[key] = {
+            "best": min(averages.values(), key=lambda a: a["avg"]),
+            "current": _average(current) if current else None,
+        }
+    return result
+
+
+def hours_since(ldng_time, now):
+    """Hours from an LDNG TIME ("23-11-2026 10:00", day first) to now, or None if it can't be read."""
+    match = re.match(r"\s*(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})\s+(\d{1,2}):(\d{2})", _text(ldng_time))
+    if not match:
+        return None
+    try:
+        loaded = datetime(*(int(match[i]) for i in (3, 2, 1, 4, 5)))
+    except ValueError:
+        return None
+    return round((now - loaded).total_seconds() / 3600, 1)

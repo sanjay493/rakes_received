@@ -199,3 +199,26 @@ def test_saved_rake_stays_in_view_under_the_not_entered_filter(client):
     reply = save(client, ["A"], ["58"], missing="1")
     page = client.get(reply.location).get_data(as_text=True)
     assert 'id="rake-R1-BSUA-23-11-2026-10-00"' in page and 'id="rake-R2-BSUA-23-11-2026-10-00"' in page
+
+
+def test_rake_shows_route_transit_times_and_time_lapsed(client, monkeypatch):
+    now = rakes_app.datetime.now(rakes_app.IST).replace(tzinfo=None)
+    session = rakes_app.SessionDB()
+    for received, hours in ((now - rakes_app.timedelta(days=40), 20.0), (now, 30.0), (now, 34.0)):
+        session.add(rakes_app.Rake(received_time=received, transit_time_hrs=hours, sttn_from="BSUA",
+                                   sttn_to="RSP", commodity="IRON ORE"))
+    session.add(rakes_app.Rake(received_time=now, transit_time_hrs=99.0, sttn_from="BSUA", sttn_to="RSP",
+                               commodity="COAL"))  # Another commodity's route
+    session.commit()
+    session.close()
+    loaded = (now - rakes_app.timedelta(hours=10)).strftime("%d-%m-%Y %H:%M")
+    send(client, rake(ldng=loaded), rake("NEW", cmdt="IMCL"))
+    first, second = rakes_app.raw_material_data()["rakes"]
+    assert first.transit["current"] == {"avg": 32.0, "count": 2}
+    assert first.transit["best"]["avg"] in (20.0, 32.0)  # 40 days back may share this month
+    assert 9.9 <= first.lapsed_hrs <= 10.1
+    assert second.transit == {"best": None, "current": None}
+    page = client.get("/raw_materials").get_data(as_text=True)
+    assert "Transit time (hrs)" in page and "Time lapsed (hrs)" in page
+    assert page.index("Time lapsed (hrs)") < page.index("Km left")
+    assert '<div class="rm-tt-avg">32.0</div>' in page

@@ -7,6 +7,14 @@
 </div>
 {% endmacro %}
 
+{# A transit time with its rake count in a badge, coloured as on Commodity Analysis. #}
+{% macro transit_cell(slot, kind, title) %}
+<div class="rm-tt-{{ kind }}" title="{{ title }}">
+    {% if slot %}<div class="rm-tt-avg">{{ slot.avg }}</div><div class="rm-tt-count" title="Rakes">{{ slot.count }}</div>
+    {% else %}<div class="rm-tt-none">—</div>{% endif %}
+</div>
+{% endmacro %}
+
 {# The HTML id of a plant-commodity heading in the rake list. #}
 {% macro group_id(plant, section) %}rakes-{{ plant }}-{{ section|lower|replace(' ', '-') }}{% endmacro %}
 
@@ -30,6 +38,15 @@
     .rm-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
     .rm-buttons button { min-width: 0; padding: 8px 14px; }
     .rm-errors { color: #b42318; font-weight: bold; margin: 6px 0; padding-left: 18px; }
+    .rm-table th.rm-tt-head { text-align: center; white-space: nowrap; }
+    .rm-table th.rm-tt-head span { font-weight: normal; font-size: 11px; }
+    .rm-table td.rm-tt { white-space: nowrap; text-align: center; }
+    .rm-tt span > div { display: inline-block; vertical-align: top; text-align: center; min-width: 52px; padding: 2px 4px; border-radius: 4px; }
+    .rm-tt-best { background: rgba(243, 229, 245, 0.6); --tt: #7b1fa2; }
+    .rm-tt-current { background: rgba(227, 242, 253, 0.6); --tt: #0277bd; }
+    .rm-tt-avg { font-weight: 700; color: var(--tt); font-size: 13px; margin-bottom: 2px; }
+    .rm-tt-count { display: inline-block; background: var(--tt); color: white; border-radius: 50%; width: 22px; height: 22px; line-height: 22px; font-weight: bold; font-size: 10px; }
+    .rm-tt-none { color: #999; font-size: 13px; }
     html { scroll-behavior: smooth; }
     .rm-table th a { color: #1f3a5f; white-space: nowrap; }
     .rm-table tr.rm-group { scroll-margin-top: 8px; }
@@ -111,12 +128,12 @@
     <h3 style="margin-top: 0;">Rakes</h3>
     <table class="rm-table rm-rakes">
         <thead>
-            <tr><th>Loaded</th><th>Source</th><th>Sub-commodity</th><th class="num">Wagons</th><th>Now at</th><th class="num">Km left</th><th>Status</th><th>Rake ID</th></tr>
+            <tr><th>Loaded</th><th>Source</th><th>Sub-commodity</th><th class="num">Wagons</th><th>Now at</th><th class="rm-tt-head">Transit time (hrs)<br><span>Best month · This month</span></th><th class="num">Time lapsed (hrs)</th><th class="num">Km left</th><th>Status</th><th>Rake ID</th></tr>
         </thead>
         <tbody>
             {% for rake in rakes %}
             {% if loop.changed(rake.plant, rake.section) %}
-            <tr class="rm-group" id="{{ group_id(rake.plant, rake.section) }}"><th colspan="8">{{ rake.plant }} · {{ rake.section }}</th></tr>
+            <tr class="rm-group" id="{{ group_id(rake.plant, rake.section) }}"><th colspan="10">{{ rake.plant }} · {{ rake.section }}</th></tr>
             {% endif %}
             <tr class="rm-rake{% if rake.stabled %} rm-stabled{% endif %}" id="{{ rake.anchor }}">
                 <td data-label="Loaded">{{ rake.loaded }}</td>
@@ -129,6 +146,11 @@
                 </span></td>
                 <td data-label="Wagons" class="num">{{ rake.wagons if rake.wagons is not none else '—' }}</td>
                 <td data-label="Now at">{{ rake.location }}</td>
+                <td data-label="Transit (hrs)" class="rm-tt"><span>
+                    {{ transit_cell(rake.transit.best, 'best', 'Best monthly average transit time in the last year from this source') }}
+                    {{ transit_cell(rake.transit.current, 'current', 'Average transit time this month from this source') }}
+                </span></td>
+                <td data-label="Time lapsed" class="num"{% if rake.lapsed_hrs is not none %} title="{{ (rake.lapsed_hrs // 24)|int }} d {{ (rake.lapsed_hrs % 24)|round|int }} h since loading"{% endif %}>{{ rake.lapsed_hrs if rake.lapsed_hrs is not none else '—' }}</td>
                 <td data-label="Km left" class="num">{{ rake.distance_km|round|int if rake.distance_km is not none else '—' }}</td>
                 <td data-label="Status">{{ rake.stts_code or '' }}{% if rake.stabled %} <span class="rm-warn">(stabled)</span>{% endif %}</td>
                 <td data-label="Rake ID">{{ rake.rake_id or '—' }}</td>
@@ -137,7 +159,7 @@
             {% set retry = failed if failed and failed.anchor == rake.anchor else None %}
             {% set list_id = 'rm-list-' ~ rake.section|lower|replace(' ', '-') %}
             <tr class="rm-entry">
-                <td colspan="8">
+                <td colspan="10">
                     <details{% if retry %} open{% endif %}>
                         <summary>{{ 'Edit' if rake.parts else 'Add' }}</summary>
                         <form method="post" action="{{ url_for('raw_material_status') }}#{{ rake.anchor }}" data-list="{{ list_id }}">

@@ -1628,6 +1628,28 @@ def rake_anchor(trip):
     """The HTML id of a rake's row, from its trip key."""
     return "rake-" + re.sub(r"[^A-Za-z0-9]+", "-", "-".join(trip))
 
+def transit_key(rake):
+    """(commodity name, plant, source code) of an In-Bound rake, as received rakes are counted."""
+    return (commodity_name(str(rake.cmdt or "")), DESTINATION_PLANTS[rake.sttn_to.strip().upper()],
+            (rake.sttn_from or "").strip().upper())
+
+def raw_material_transit(session, rakes, today):
+    """{transit_key: best monthly and this month's transit time} for the routes of the given rakes."""
+    keys = {transit_key(rake) for rake in rakes}
+    if not keys:
+        return {}
+    since = datetime.combine(today - timedelta(days=1 + raw_rules.BEST_MONTH_DAYS), datetime.min.time())
+    rows = session.query(Rake.commodity, Rake.sttn_to, Rake.sttn_from, Rake.received_time, Rake.transit_time_hrs).filter(
+        Rake.received_time >= since,
+        Rake.sttn_to.in_({plant for _, plant, _ in keys}),
+        Rake.commodity.in_({name for name, _, _ in keys}),
+    ).all()
+    return raw_rules.monthly_transit(
+        (((commodity, plant, (source or "").strip().upper()), received, hours)
+         for commodity, plant, source, received, hours in rows
+         if (commodity, plant, (source or "").strip().upper()) in keys),
+        today)
+
 def raw_material_data(plant="", missing_only=False, keep=""):
     """Everything the Raw Material Status page shows: the latest list's loaded ore and coal rakes with
     their sub-commodities, plant by plant, and a summary. The summary follows the plant filter only.
@@ -1637,6 +1659,8 @@ def raw_material_data(plant="", missing_only=False, keep=""):
         imported_at, rakes = latest_raw_material_rakes(session)
         saved = session.query(RakeSubCommodity).order_by(RakeSubCommodity.line_no).all()
         distances = {(d.from_code, d.to_code): d.km for d in session.query(RailDistance).all()}
+        now = datetime.now(IST).replace(tzinfo=None)
+        transit = raw_material_transit(session, rakes, now.date())
     finally:
         session.close()
 
@@ -1661,6 +1685,8 @@ def raw_material_data(plant="", missing_only=False, keep=""):
         rake.location =station_label((rake.crnt_locn or "").strip().upper())
         rake.loaded = (rake.ldng_time or "").strip() or "No date"  # Date and time, as FOIS shows them
         rake.stabled = is_stabled(rake)
+        rake.transit = transit.get(transit_key(rake)) or {"best": None, "current": None}
+        rake.lapsed_hrs = raw_rules.hours_since(rake.ldng_time, now)
 
     sections = [section for section, _ in raw_rules.SECTIONS]
     rakes.sort(key=lambda r: (PLANTS.index(r.plant), sections.index(r.section),

@@ -98,3 +98,28 @@ def test_entry_follows_a_revised_loading_time_before_departure():
 ])
 def test_entry_stays_where_it_is(previous, latest):
     assert rules.moved_entries(TRIP, previous, latest) == {}
+
+
+def test_monthly_transit_best_month_and_this_month():
+    from datetime import date, datetime
+    key, other = ("COAL", "BSL", "CCSP"), ("COAL", "BSL", "XX")
+    rows = [
+        (key, datetime(2026, 9, 3), 40.0), (key, datetime(2026, 9, 20), 30.0),  # Sep: 35
+        (key, datetime(2026, 10, 5), 20.0),                                      # Oct: 20, the best
+        (key, datetime(2026, 11, 2), 50.0), (key, datetime(2026, 11, 28), 30.0), # Nov: 40, this month
+        (key, datetime(2025, 10, 1), 1.0),                                       # Over a year ago
+        (key, None, 5.0), (key, datetime(2026, 11, 1), None),
+        (other, datetime(2026, 10, 1), 60.0),
+    ]
+    result = rules.monthly_transit(rows, date(2026, 11, 29))
+    assert result[key] == {"best": {"avg": 20.0, "count": 1}, "current": {"avg": 40.0, "count": 2}}
+    assert result[other] == {"best": {"avg": 60.0, "count": 1}, "current": None}
+
+
+def test_hours_since_loading():
+    from datetime import datetime
+    now = datetime(2026, 11, 25, 16, 30)
+    assert rules.hours_since("23-11-2026 10:00", now) == 54.5
+    assert rules.hours_since("", now) is None
+    assert rules.hours_since("No date", now) is None
+    assert rules.hours_since("31-02-2026 10:00", now) is None
