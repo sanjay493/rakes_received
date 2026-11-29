@@ -39,13 +39,13 @@ def test_total_is_not_checked_without_a_wagon_count():
     assert rules.check_lines(["A"], ["12"], None, []) == ([("A", 12)], [])
 
 
-def coal(wagons, *parts):
-    return Rake(plant="BSP", section="Coal", wagons=wagons, parts=list(parts))
+def ore(wagons, *parts):
+    return Rake(plant="BSP", section="Iron Ore", wagons=wagons, parts=list(parts))
 
 
 def test_summary_counts_each_part_as_its_share_of_the_rake():
-    rakes = [coal(58, ("PCC", 24), ("B", 34)), coal(58, ("PCC", 58)), coal(38, ("PCC", 38)),
-             coal(58, ("PCC", 37), ("B", 21)), coal(None)]
+    rakes = [ore(58, ("PCC", 24), ("B", 34)), ore(58, ("PCC", 58)), ore(38, ("PCC", 38)),
+             ore(58, ("PCC", 37), ("B", 21)), ore(None)]
     [block] = rules.summary(rakes, ["BSP", "RSP"])
     assert (block["rakes"], block["wagons"], block["tonnes"]) == (5, 212, 212 * 70)
     pcc, b, not_entered = block["lines"]
@@ -53,6 +53,18 @@ def test_summary_counts_each_part_as_its_share_of_the_rake():
     assert (pcc["name"], round(pcc["rakes"], 2), pcc["wagons"], pcc["tonnes"]) == ("PCC", 3.05, 157, 10990)
     assert (b["name"], round(b["rakes"], 2), b["wagons"], b["tonnes"]) == ("B", 0.95, 55, 3850)
     assert not_entered == {"name": "Not entered", "rakes": 1, "wagons": 0, "tonnes": 0}
+
+
+def test_summary_coal_shows_only_pcc_and_mcc_with_totals_of_those():
+    def one(plant, *parts):
+        return Rake(plant=plant, section="Coal", wagons=58, parts=list(parts))
+
+    blocks = rules.summary([one("BSP", ("mcc", 29), ("Midling", 29)), one("BSP", ("PCC", 58)), one("BSP"),
+                            one("DSP", ("Washery", 58))], ["BSP", "DSP"])
+    [block] = blocks  # DSP has no PCC or MCC
+    assert [line["name"] for line in block["lines"]] == ["PCC", "mcc"]
+    assert (block["rakes"], block["wagons"], block["tonnes"]) == (1.5, 87, 87 * 70)
+    assert block["section_rows"] == 3
 
 
 def test_summary_runs_coal_first_then_plants_with_pcc_mcc_midling_in_order():
@@ -65,14 +77,15 @@ def test_summary_runs_coal_first_then_plants_with_pcc_mcc_midling_in_order():
     ], ["BSP", "DSP"])
     assert [(block["section"], block["plant"]) for block in blocks] == [
         ("Coal", "BSP"), ("Coal", "DSP"), ("Imported Coal", "BSP"), ("Iron Ore", "BSP")]
-    assert [line["name"] for line in blocks[0]["lines"]] == ["PCC", "MCC", "midling", "IPT-Coke", "Not entered"]
+    assert [line["name"] for line in blocks[0]["lines"]] == ["PCC", "MCC"]
+    assert [line["name"] for line in blocks[2]["lines"]] == ["Soft"]
     # Rows the commodity's cell spans (each plant's lines and total), on its first plant only.
-    assert [block["section_rows"] for block in blocks] == [8, 0, 2, 2]
+    assert [block["section_rows"] for block in blocks] == [5, 0, 2, 2]
 
 
 def test_summary_shares_add_up_to_one_rake_when_wagons_have_changed():
     # FOIS now shows 57 wagons for a rake entered with 58.
-    [block] = rules.summary([coal(57, ("A", 29), ("B", 29))], ["BSP"])
+    [block] = rules.summary([ore(57, ("A", 29), ("B", 29))], ["BSP"])
     assert [line["rakes"] for line in block["lines"]] == [0.5, 0.5]
 
 

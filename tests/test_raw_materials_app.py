@@ -249,7 +249,7 @@ def test_excel_report_has_summary_and_rakes_following_the_filters(client):
     assert book.sheetnames == ["Summary", "Rakes"]
     summary = [row for row in book["Summary"].iter_rows(min_row=7, values_only=True)]
     assert ("Iron Ore", "RSP", "Lumps", 1, 58, 58 * 70) in summary
-    assert ("Coal", "RSP", "Not entered", 1, 58, 58 * 70) in summary
+    assert not any(row[0] == "Coal" for row in summary)  # Coal shows only PCC and MCC
     rakes = [row[14] for row in book["Rakes"].iter_rows(min_row=6, values_only=True)]
     assert rakes == ["R1", "COAL1"]  # BHILAI is at BSP
 

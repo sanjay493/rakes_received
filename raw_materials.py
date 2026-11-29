@@ -15,6 +15,8 @@ SECTIONS = (
 SUMMARY_SECTIONS = ("Coal", "Imported Coal", "Iron Ore")  # Order of the summary table
 # These sub-commodities lead their plant's rows in the summary, in this order; others follow by name.
 SUB_COMMODITY_ORDER = ("PCC", "MCC", "MIDLING", "MIDDLING")
+# Sections whose summary shows only these sub-commodities; their totals are of the lines shown.
+SECTION_SUB_COMMODITIES = {"Coal": ("PCC", "MCC")}
 # (plant, section) whose rake list shows each rake's siding: ISP takes imported coal at both IISD and BCME.
 SIDING_SHOWN = {("ISP", "Imported Coal")}
 NOT_ENTERED = "Not entered"
@@ -102,9 +104,17 @@ def summary(rakes, plants):
                     line["rakes"] += count / entered if rake.parts else 1
                     line["wagons"] += count
             ordered = sorted(lines.values(), key=_line_order)
+            rake_count = len(group)
+            shown = SECTION_SUB_COMMODITIES.get(section)
+            if shown:
+                ordered = [line for line in ordered if line["name"].upper() in shown]
+                if not ordered:
+                    continue
+                rake_count = sum(line["rakes"] for line in ordered)
+                total = sum(line["wagons"] for line in ordered)
             for line in ordered:
                 line["tonnes"] = line["wagons"] * TONNES_PER_WAGON
-            blocks.append({"plant": plant, "section": section, "rakes": len(group), "wagons": total,
+            blocks.append({"plant": plant, "section": section, "rakes": rake_count, "wagons": total,
                            "tonnes": total * TONNES_PER_WAGON, "lines": ordered, "section_rows": 0})
         if len(blocks) > first:
             blocks[first]["section_rows"] = sum(len(block["lines"]) + 1 for block in blocks[first:])
