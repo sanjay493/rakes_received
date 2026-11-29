@@ -98,6 +98,7 @@
     <div style="display: flex; gap: 10px; flex-wrap: wrap; margin-top: 15px;">
         <a class="btn-primary" style="text-decoration: none; text-align: center;" href="{{ url_for('inbound_excel', sttn_to=destination or None, cnsg=cnsg_arg) }}">Download Excel</a>
         <a class="btn-primary" style="text-decoration: none; text-align: center;" href="{{ url_for('inbound_pdf', sttn_to=destination or None, cnsg=cnsg_arg) }}">Download PDF</a>
+        <a class="btn-primary" style="text-decoration: none; text-align: center;" href="{{ url_for('inbound_gist_pdf', sttn_to=destination or None, cnsg=cnsg_arg) }}">Download Gist PDF</a>
     </div>
     <div class="filter-label">Consignee (CNSG)</div>
     <div class="unit-buttons">

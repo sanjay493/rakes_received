@@ -480,6 +480,115 @@ def detail_table(data, styles):
     return table
 
 
+GIST_TITLE = "In-Transit Rakes"
+GIST_SPAN = 30  # Longest merged commodity cell in the gist, in rows
+
+
+def gist_count(rakes, stabled, style):
+    """A count as in the gist: "5", or "5 (2 ST)" with the stabled part in bold red."""
+    if not rakes:
+        return ""
+    if not stabled:
+        return Paragraph(str(rakes), style)
+    return Paragraph(f'{rakes} <font color="#{STABLED_TEXT}"><b>({stabled} ST)</b></font>', style)
+
+
+def gist_table(data, styles):
+    """The gist of the In-Bound report: each commodity's rakes by source station and plant, with the
+    commodity's total, largest commodity first, and all commodities at the foot."""
+    plants = data["plants"]
+    cell = ParagraphStyle("gist_cell", parent=styles["cell"], leading=8, spaceBefore=0, spaceAfter=0)
+    bold = ParagraphStyle("gist_bold", parent=cell, fontName="Helvetica-Bold")
+    code_style = ParagraphStyle("gist_code", parent=cell, alignment=1)
+    count_style = ParagraphStyle("gist_count", parent=cell, alignment=2)
+    total_style = ParagraphStyle("gist_total", parent=count_style, fontName="Helvetica-Bold")
+    heading = styles["cell_heading"]
+    right_heading = ParagraphStyle("gist_heading_right", parent=heading, alignment=2)
+    rows = [[text_cell("Commodity", heading), text_cell("Source Station Name", heading),
+             text_cell("Source Code", ParagraphStyle("gist_heading_code", parent=heading, alignment=1)),
+             *[text_cell(name, right_heading) for name in [*plants, "Total"]]]]
+    commands = [
+        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor(f"#{NAVY}")),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        # Empty cells are plain strings: at the default 10 pt they would make every row taller.
+        ("FONTSIZE", (0, 0), (-1, -1), 7),
+        ("LEADING", (0, 0), (-1, -1), 8),
+        ("LINEBELOW", (1, 0), (-1, -1), 0.25, colors.HexColor("#CBD2D9")),
+        ("LEFTPADDING", (0, 0), (-1, -1), 3),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 4),
+        ("TOPPADDING", (0, 0), (-1, -1), 1.5),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 1.5),
+    ]
+
+    def counts(line, style):
+        return [*[gist_count(line["plants"][p], line["stabled"][p], style) for p in plants],
+                gist_count(line["total"], line["total_stabled"], style)]
+
+    for commodity in data["report"]["rows"]:
+        first_row = len(rows)
+        name = text_cell(commodity["commodity"], styles["cell_bold"])
+        for source in commodity["by_source"]:
+            rows.append([name, text_cell(source["name"], cell), text_cell(source["code"], code_style),
+                         *counts(source, count_style)])
+        rows.append([name, text_cell("Total", bold), "", *counts(commodity["totals"], total_style)])
+        last = len(rows) - 1
+        # The name shows once down the commodity's rows; a merged cell can't run over a page break,
+        # so a commodity longer than GIST_SPAN rows is merged in blocks, each with the name.
+        count = last - first_row + 1
+        for size in [min(GIST_SPAN, count - start) for start in range(0, count, GIST_SPAN)]:
+            # Only the block's first cell holds the name: a covered cell still counts toward its row's height.
+            for row in rows[first_row + 1:first_row + size]:
+                row[0] = ""
+            if size > 1:
+                commands.append(("SPAN", (0, first_row), (0, first_row + size - 1)))
+            first_row += size
+        commands += [
+            ("BACKGROUND", (1, last), (-1, last), colors.HexColor(f"#{LIGHT}")),
+            ("LINEBELOW", (0, last), (-1, last), 1, colors.HexColor(f"#{NAVY}")),
+        ]
+
+    totals = data["report"]["totals"]
+    rows.append(["All commodities", "", "",
+                 *[count_text(totals["plants"][p], totals["stabled"][p]) for p in plants],
+                 count_text(totals["total"], totals["total_stabled"])])
+    commands += [
+        ("BACKGROUND", (0, -1), (-1, -1), colors.HexColor(f"#{NAVY}")),
+        ("TEXTCOLOR", (0, -1), (-1, -1), colors.white),
+        ("FONTNAME", (0, -1), (-1, -1), "Helvetica-Bold"),
+        ("FONTSIZE", (0, -1), (-1, -1), 7.5),
+        ("SPAN", (0, -1), (2, -1)),
+        ("ALIGN", (3, -1), (-1, -1), "RIGHT"),
+    ]
+    # Fits the 523 points inside the portrait A4 page frame.
+    table = Table(rows, colWidths=[64, 160, 54] + [196 / len(plants)] * len(plants) + [49],
+                  repeatRows=1, hAlign="CENTER")
+    table.setStyle(TableStyle(commands))
+    return table
+
+
+def build_gist_pdf(data):
+    """One portrait page (more if the list is long) of the In-Transit Rakes gist."""
+    styles = pdf_styles()
+    consignee = f"{data['cnsg']} " if data["cnsg"] else ""
+    title = f"{consignee}{GIST_TITLE}" + (f" to {data['destination']}" if data["destination"] else "")
+    story = [Paragraph(escape(title), styles["heading"]), Paragraph(escape(as_on(data)), styles["note"]),
+             Spacer(1, 6)]
+    if data["report"]["rows"]:
+        story.append(gist_table(data, styles))
+        story += [Spacer(1, 4), Paragraph(
+            "ST: rakes stabled, included in the count. Rakes to the pellet agents are not in this table.",
+            styles["note"])]
+    else:
+        story.append(Paragraph("No rakes in this list are going to the plants.", styles["body"]))
+
+    output = io.BytesIO()
+    SimpleDocTemplate(
+        output, pagesize=A4, title=title, author="Rakes Received",
+        leftMargin=12 * mm, rightMargin=12 * mm, topMargin=10 * mm, bottomMargin=10 * mm,
+    ).build(story)
+    return output.getvalue()
+
+
 def build_pdf(data):
     styles = pdf_styles()
     title, summary = title_lines(data)

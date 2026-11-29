@@ -103,3 +103,11 @@ def test_pdf_download(client):
     download = client.get("/inbound/report.pdf")
     assert download.status_code == 200
     assert download.data.startswith(b"%PDF")
+
+
+def test_gist_pdf_download_follows_the_filters(client):
+    page = client.get("/inbound?sttn_to=BSPC&cnsg=ALL").get_data(as_text=True)
+    assert 'href="/inbound/gist.pdf?sttn_to=BSPC&amp;cnsg=ALL"' in page
+    download = client.get("/inbound/gist.pdf")
+    assert download.status_code == 200 and download.data.startswith(b"%PDF")
+    assert "in_transit_rakes_SAIL_" in download.headers["Content-Disposition"]

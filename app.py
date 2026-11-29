@@ -13,7 +13,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.exc import IntegrityError
 
-from inbound_exports import build_excel, build_pdf
+from inbound_exports import build_excel, build_gist_pdf, build_pdf
 import commodity_exports
 import indent_exports
 import raw_material_exports
@@ -1589,14 +1589,14 @@ def inbound():
         "inbound.html", **inbound_data(request.args.get("sttn_to", ""), request.args.get("cnsg", ""))
     )
 
-def inbound_download(build, extension, mimetype):
+def inbound_download(build, extension, mimetype, name="inbound_report"):
     """Send the latest In-Bound report as a file, following the page's filters."""
     data = inbound_data(request.args.get("sttn_to", ""), request.args.get("cnsg", ""))
     if not data["imported_at"]:
         return "No In-Bound list has been received yet.", 404
 
     parts = [
-        "inbound_report", station_code(data["destination"]), data["cnsg"],
+        name, station_code(data["destination"]), data["cnsg"],
         data["imported_at"].strftime("%Y%m%d_%H%M"),
     ]
     return send_file(
@@ -1615,6 +1615,11 @@ def inbound_excel():
 @app.route("/inbound/report.pdf")
 def inbound_pdf():
     return inbound_download(build_pdf, ".pdf", "application/pdf")
+
+@app.route("/inbound/gist.pdf")
+def inbound_gist_pdf():
+    """The In-Transit Rakes gist: rakes by commodity, source and plant on one page."""
+    return inbound_download(build_gist_pdf, ".pdf", "application/pdf", name="in_transit_rakes")
 
 def latest_raw_material_rakes(session):
     """(when the latest In-Bound list was received, its rakes shown on the Raw Material Status page)."""
