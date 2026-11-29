@@ -16,6 +16,7 @@ from sqlalchemy.exc import IntegrityError
 from inbound_exports import build_excel, build_pdf
 import commodity_exports
 import indent_exports
+import raw_material_exports
 import indents as indent_rules
 import raw_materials as raw_rules
 import rake_trips as trip_rules
@@ -1765,6 +1766,31 @@ def raw_material_status():
     data = raw_material_data(plant, missing_only, keep=anchor or "")
     page = render_template("raw_materials.html", failed=failed, notice=None if anchor else errors[0], **data)
     return page, 400 if anchor else 409
+
+def raw_material_download(build, extension, mimetype):
+    """Send the Raw Material Status report as a file, following the page's plant and not-entered filters."""
+    plant, missing_only = request.args.get("plant", ""), request.args.get("missing") == "1"
+    data = raw_material_data(plant, missing_only)
+    if not data["imported_at"]:
+        return "No In-Bound list has been received yet.", 404
+    parts = ["raw_material_status", plant, "not_entered" if missing_only else "",
+             data["imported_at"].strftime("%Y%m%d_%H%M")]
+    return send_file(
+        io.BytesIO(build(data)),
+        mimetype=mimetype,
+        as_attachment=True,
+        download_name="_".join(filter(None, parts)) + extension,
+    )
+
+@app.route("/raw_materials/report.xlsx")
+def raw_material_excel():
+    return raw_material_download(
+        raw_material_exports.build_excel, ".xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    )
+
+@app.route("/raw_materials/report.pdf")
+def raw_material_pdf():
+    return raw_material_download(raw_material_exports.build_pdf, ".pdf", "application/pdf")
 
 @app.route("/inbound/extension.zip")
 def inbound_extension():

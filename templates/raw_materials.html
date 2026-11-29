@@ -47,15 +47,24 @@
     .rm-tt-avg { font-weight: 700; color: var(--tt); font-size: 13px; margin-bottom: 2px; }
     .rm-tt-count { display: inline-block; background: var(--tt); color: white; border-radius: 50%; width: 22px; height: 22px; line-height: 22px; font-weight: bold; font-size: 10px; }
     .rm-tt-none { color: #999; font-size: 13px; }
+    .rm-downloads { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 12px; }
+    .rm-downloads a { text-decoration: none; text-align: center; }
+    .rm-downloads span { color: #52606d; font-size: 13px; }
     html { scroll-behavior: smooth; }
     .rm-table th a { color: #1f3a5f; white-space: nowrap; }
     .rm-table tr.rm-group { scroll-margin-top: 8px; }
     .rm-table tr.rm-group:target th { background: #ffe9a8; }  /* The group just jumped to */
+    /* The rake list's column names stay in view while scrolling; rows jumped to land below them. */
+    .rm-rakes thead th, .rm-summary thead th { position: sticky; top: 0; z-index: 2; box-shadow: 0 2px 3px rgba(0, 0, 0, 0.15); }
+    .rm-rakes tr.rm-group, .rm-rakes tr.rm-rake { scroll-margin-top: 64px; }
 
     /* Phones: each rake becomes a card with its column names beside the values. */
     @media (max-width: 700px) {
+        /* Narrow screens scroll the summary sideways, so its header can't stay on top there. */
+        .rm-scroll { overflow-x: auto; }
         .rm-rakes, .rm-rakes tbody, .rm-rakes tr, .rm-rakes td, .rm-rakes th { display: block; }
         .rm-rakes thead { display: none; }
+        .rm-rakes tr.rm-group, .rm-rakes tr.rm-rake { scroll-margin-top: 8px; }
         .rm-rakes tr.rm-rake { border: 1px solid #e4e7eb; border-radius: 6px 6px 0 0; margin-top: 8px; padding: 4px 0; }
         .rm-rakes tr.rm-rake td { display: grid; grid-template-columns: 110px 1fr; gap: 8px; border: 0; padding: 2px 10px; text-align: left; }
         .rm-rakes tr.rm-rake td::before { content: attr(data-label); color: #52606d; }
@@ -75,6 +84,11 @@
         {% endfor %}
         <a class="unit-btn {% if missing_only %}active{% endif %}" href="{{ url_for('raw_material_status', plant=plant or None, missing=None if missing_only else '1') }}">Show only not entered</a>
     </div>
+    <div class="rm-downloads">
+        <a class="btn-primary" href="{{ url_for('raw_material_excel', plant=plant or None, missing=missing) }}">Download Excel</a>
+        <a class="btn-primary" href="{{ url_for('raw_material_pdf', plant=plant or None, missing=missing) }}">Download PDF</a>
+        <span>Summary by sub-commodity and the rake list, as filtered above.</span>
+    </div>
     {% else %}
     <p style="margin-bottom: 0;">No In-Bound list has been received yet. Open the Loaded In-Bound report on FOIS and send it with the Chrome extension.</p>
     {% endif %}
@@ -88,8 +102,8 @@
 <div class="card">
     <h3 style="margin-top: 0;">Summary by Sub-commodity</h3>
     <p style="margin: 0 0 12px; color: #52606d; font-size: 13px;">Rakes are counted by wagon share: 24 wagons of a 58-wagon rake is 24/58 = 0.41 rake. Tonnage is wagons × {{ tonnes_per_wagon }} T.</p>
-    <div style="overflow-x: auto;">
-    <table class="rm-table">
+    <div class="rm-scroll">
+    <table class="rm-table rm-summary">
         <thead>
             <tr><th>Commodity</th><th>Plant</th><th>Sub-commodity</th><th class="num">Rakes</th><th class="num">Wagons</th><th class="num">Tonnage (T)</th></tr>
         </thead>

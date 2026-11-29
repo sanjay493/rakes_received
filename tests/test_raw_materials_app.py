@@ -228,3 +228,36 @@ def test_rakes_are_listed_oldest_loading_first(client):
     send(client, rake("LATE", ldng="24-11-2026 09:00"), rake("NODATE", ldng=""),
          rake("EARLY", ldng="22-11-2026 23:30"), rake("MID", ldng="23-11-2026 10:00"))
     assert listed() == ["EARLY", "MID", "LATE", "NODATE"]
+
+
+def test_downloads_before_any_list(client):
+    assert client.get("/raw_materials/report.xlsx").status_code == 404
+    assert client.get("/raw_materials/report.pdf").status_code == 404
+
+
+def test_excel_report_has_summary_and_rakes_following_the_filters(client):
+    import io
+    from openpyxl import load_workbook
+    send(client, rake("R1"), rake("COAL1", cmdt="STC"), rake("BHILAI", dest="BSPC"))
+    save(client, ["Lumps"], ["58"])
+    page = client.get("/raw_materials").get_data(as_text=True)
+    assert "/raw_materials/report.xlsx" in page and "/raw_materials/report.pdf" in page
+
+    reply = client.get("/raw_materials/report.xlsx?plant=RSP")
+    assert reply.status_code == 200 and "raw_material_status_RSP_" in reply.headers["Content-Disposition"]
+    book = load_workbook(io.BytesIO(reply.data))
+    assert book.sheetnames == ["Summary", "Rakes"]
+    summary = [row for row in book["Summary"].iter_rows(min_row=7, values_only=True)]
+    assert ("Iron Ore", "RSP", "Lumps", 1, 58, 58 * 70) in summary
+    assert ("Coal", "RSP", "Not entered", 1, 58, 58 * 70) in summary
+    rakes = [row[14] for row in book["Rakes"].iter_rows(min_row=6, values_only=True)]
+    assert rakes == ["R1", "COAL1"]  # BHILAI is at BSP
+
+    book = load_workbook(io.BytesIO(client.get("/raw_materials/report.xlsx?missing=1").data))
+    assert [row[14] for row in book["Rakes"].iter_rows(min_row=6, values_only=True)] == ["BHILAI", "COAL1"]
+
+
+def test_pdf_report(client):
+    send(client, rake("R1"), rake("ST", ldng="", units=""))
+    reply = client.get("/raw_materials/report.pdf")
+    assert reply.status_code == 200 and reply.data.startswith(b"%PDF")
