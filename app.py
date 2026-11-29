@@ -1689,7 +1689,9 @@ def raw_material_data(plant="", missing_only=False, keep=""):
         rake.lapsed_hrs = raw_rules.hours_since(rake.ldng_time, now)
 
     sections = [section for section, _ in raw_rules.SECTIONS]
+    # Within each plant and section, oldest loading first; rakes without a readable loading time last.
     rakes.sort(key=lambda r: (PLANTS.index(r.plant), sections.index(r.section),
+                              raw_rules.loading_time(r.ldng_time) or datetime.max,
                               r.distance_km is None, r.distance_km or 0, r.rake_id or ""))
     if plant:
         rakes = [rake for rake in rakes if rake.plant == plant]

@@ -222,3 +222,9 @@ def test_rake_shows_route_transit_times_and_time_lapsed(client, monkeypatch):
     assert "Transit time (hrs)" in page and "Time lapsed (hrs)" in page
     assert page.index("Time lapsed (hrs)") < page.index("Km left")
     assert '<div class="rm-tt-avg">32.0</div>' in page
+
+
+def test_rakes_are_listed_oldest_loading_first(client):
+    send(client, rake("LATE", ldng="24-11-2026 09:00"), rake("NODATE", ldng=""),
+         rake("EARLY", ldng="22-11-2026 23:30"), rake("MID", ldng="23-11-2026 10:00"))
+    assert listed() == ["EARLY", "MID", "LATE", "NODATE"]

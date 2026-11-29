@@ -163,13 +163,18 @@ def monthly_transit(rows, today):
     return result
 
 
-def hours_since(ldng_time, now):
-    """Hours from an LDNG TIME ("23-11-2026 10:00", day first) to now, or None if it can't be read."""
+def loading_time(ldng_time):
+    """The datetime of an LDNG TIME ("23-11-2026 10:00", day first), or None if it can't be read."""
     match = re.match(r"\s*(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})\s+(\d{1,2}):(\d{2})", _text(ldng_time))
     if not match:
         return None
     try:
-        loaded = datetime(*(int(match[i]) for i in (3, 2, 1, 4, 5)))
+        return datetime(*(int(match[i]) for i in (3, 2, 1, 4, 5)))
     except ValueError:
         return None
-    return round((now - loaded).total_seconds() / 3600, 1)
+
+
+def hours_since(ldng_time, now):
+    """Hours from an LDNG TIME to now, or None if it can't be read."""
+    loaded = loading_time(ldng_time)
+    return None if loaded is None else round((now - loaded).total_seconds() / 3600, 1)
