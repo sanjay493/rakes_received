@@ -1640,7 +1640,7 @@ def transit_key(rake):
             (rake.sttn_from or "").strip().upper())
 
 def raw_material_transit(session, rakes, today):
-    """{transit_key: best monthly and this month's transit time} for the routes of the given rakes."""
+    """{transit_key: best monthly and last 30 days' transit time} for the routes of the given rakes."""
     keys = {transit_key(rake) for rake in rakes}
     if not keys:
         return {}

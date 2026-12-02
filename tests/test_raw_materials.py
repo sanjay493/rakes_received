@@ -113,19 +113,20 @@ def test_entry_stays_where_it_is(previous, latest):
     assert rules.moved_entries(TRIP, previous, latest) == {}
 
 
-def test_monthly_transit_best_month_and_this_month():
+def test_monthly_transit_best_month_and_last_30_days():
     from datetime import date, datetime
     key, other = ("COAL", "BSL", "CCSP"), ("COAL", "BSL", "XX")
     rows = [
         (key, datetime(2026, 9, 3), 40.0), (key, datetime(2026, 9, 20), 30.0),  # Sep: 35
-        (key, datetime(2026, 10, 5), 20.0),                                      # Oct: 20, the best
-        (key, datetime(2026, 11, 2), 50.0), (key, datetime(2026, 11, 28), 30.0), # Nov: 40, this month
+        (key, datetime(2026, 10, 5), 10.0), (key, datetime(2026, 10, 30), 50.0), # Oct: 30, the best
+        (key, datetime(2026, 11, 2), 50.0), (key, datetime(2026, 11, 28), 30.0), # Nov: 40
         (key, datetime(2025, 10, 1), 1.0),                                       # Over a year ago
         (key, None, 5.0), (key, datetime(2026, 11, 1), None),
         (other, datetime(2026, 10, 1), 60.0),
     ]
+    # Last 30 days from 29 Nov start on 30 Oct: 50, 50 and 30
     result = rules.monthly_transit(rows, date(2026, 11, 29))
-    assert result[key] == {"best": {"avg": 20.0, "count": 1}, "current": {"avg": 40.0, "count": 2}}
+    assert result[key] == {"best": {"avg": 30.0, "count": 2}, "current": {"avg": 43.33, "count": 3}}
     assert result[other] == {"best": {"avg": 60.0, "count": 1}, "current": None}
 
 

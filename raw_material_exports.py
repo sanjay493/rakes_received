@@ -78,7 +78,7 @@ def summary_rows(data):
 # ------------------ EXCEL ------------------
 
 RAKE_HEADINGS = ["Plant", "Commodity", "Loaded", "Source", "Sub-commodity", "Wagons", "Now at",
-                 "Best month transit (hrs)", "Best month rakes", "This month transit (hrs)", "This month rakes",
+                 "Best month transit (hrs)", "Best month rakes", "Last 30 days transit (hrs)", "Last 30 days rakes",
                  "Time lapsed (hrs)", "Km left", "Status", "Rake ID"]
 RAKE_EXCEL_WIDTHS = [8, 14, 17, 34, 26, 9, 30, 12, 10, 12, 10, 11, 9, 14, 20]
 
@@ -162,7 +162,7 @@ def build_excel(data):
 
 # The PDF's rake list puts each route's transit time and its rake count in one cell.
 RAKE_PDF_HEADINGS = ["Loaded", "Source", "Sub-commodity", "Wagons", "Now at", "Best month (hrs)",
-                     "This month (hrs)", "Time lapsed (hrs)", "Km left", "Status", "Rake ID"]
+                     "Last 30 days (hrs)", "Time lapsed (hrs)", "Km left", "Status", "Rake ID"]
 RAKE_PDF_WIDTHS = [22, 46, 34, 15, 40, 19, 19, 16, 13, 20, 29]
 NUMERIC = {3, 5, 6, 7, 8}  # Columns of RAKE_PDF_HEADINGS aligned right
 
@@ -256,7 +256,7 @@ def build_pdf(data):
     if data["rakes"]:
         story += [rakes_table(data, styles),
                   Paragraph("Best month is the lowest monthly average transit time of the route (commodity, source "
-                            "and plant) in the last year; this month is the average so far. The rake count is in "
+                            "and plant) in the last year; last 30 days is the average of the rakes received in the last 30 days. The rake count is in "
                             "brackets. Time lapsed is hours since loading. Shaded rows are stabled.", styles["note"])]
     else:
         story.append(Paragraph("No rakes to show.", styles["body"]))

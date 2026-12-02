@@ -142,7 +142,7 @@
     <h3 style="margin-top: 0;">Rakes</h3>
     <table class="rm-table rm-rakes">
         <thead>
-            <tr><th>Loaded</th><th>Source</th><th>Sub-commodity</th><th class="num">Wagons</th><th>Now at</th><th class="rm-tt-head">Transit time (hrs)<br><span>Best month · This month</span></th><th class="num">Time lapsed (hrs)</th><th class="num">Km left</th><th>Status</th><th>Rake ID</th></tr>
+            <tr><th>Loaded</th><th>Source</th><th>Sub-commodity</th><th class="num">Wagons</th><th>Now at</th><th class="rm-tt-head">Transit time (hrs)<br><span>Best month · Last 30 days</span></th><th class="num">Time lapsed (hrs)</th><th class="num">Km left</th><th>Status</th><th>Rake ID</th></tr>
         </thead>
         <tbody>
             {% for rake in rakes %}
@@ -162,7 +162,7 @@
                 <td data-label="Now at">{{ rake.location }}</td>
                 <td data-label="Transit (hrs)" class="rm-tt"><span>
                     {{ transit_cell(rake.transit.best, 'best', 'Best monthly average transit time in the last year from this source') }}
-                    {{ transit_cell(rake.transit.current, 'current', 'Average transit time this month from this source') }}
+                    {{ transit_cell(rake.transit.current, 'current', 'Average transit time in the last 30 days from this source') }}
                 </span></td>
                 <td data-label="Time lapsed" class="num"{% if rake.lapsed_hrs is not none %} title="{{ (rake.lapsed_hrs // 24)|int }} d {{ (rake.lapsed_hrs % 24)|round|int }} h since loading"{% endif %}>{{ rake.lapsed_hrs if rake.lapsed_hrs is not none else '—' }}</td>
                 <td data-label="Km left" class="num">{{ rake.distance_km|round|int if rake.distance_km is not none else '—' }}</td>
