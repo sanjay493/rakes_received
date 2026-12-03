@@ -26,6 +26,9 @@
     .rm-table thead th { background: #1f3a5f; color: white; }
     .rm-table .num { text-align: right; }
     .rm-table tr.rm-group th { background: #e8eef5; color: #1f3a5f; font-size: 14px; border-top: 2px solid #1f3a5f; }
+    /* The list by commodity and source: a commodity heads its sources. */
+    .rm-table tr.rm-commodity th { background: #1f3a5f; color: white; font-size: 15px; }
+    .rm-table tr.rm-source th { background: #e8eef5; color: #1f3a5f; font-size: 13px; border-top: 1px solid #9fb3c8; padding-left: 20px; }
     .rm-table tr.rm-total td { background: #f5f8fb; font-weight: bold; }
     .rm-table tr.rm-stabled td { background: #fef3f2; }
     .rm-missing { color: #b54708; font-weight: bold; }
@@ -40,6 +43,8 @@
     .rm-errors { color: #b42318; font-weight: bold; margin: 6px 0; padding-left: 18px; }
     .rm-table th.rm-tt-head { text-align: center; white-space: nowrap; }
     .rm-table th.rm-tt-head span { font-weight: normal; font-size: 11px; }
+    /* The heading's key: the rake count's circle, as in the cells below. */
+    .rm-table th.rm-tt-head span.rm-tt-key { display: inline-block; background: white; color: #1f3a5f; border-radius: 999px; padding: 0 7px; height: 16px; line-height: 16px; font-size: 10px; font-weight: bold; text-align: center; vertical-align: middle; }
     .rm-table td.rm-tt { white-space: nowrap; text-align: center; }
     .rm-tt span > div { display: inline-block; vertical-align: top; text-align: center; min-width: 52px; padding: 2px 4px; border-radius: 4px; }
     .rm-tt-best { background: rgba(243, 229, 245, 0.6); --tt: #7b1fa2; }
@@ -142,16 +147,77 @@
     <h3 style="margin-top: 0;">Rakes</h3>
     <table class="rm-table rm-rakes">
         <thead>
-            <tr><th>Loaded</th><th>Source</th><th>Sub-commodity</th><th class="num">Wagons</th><th>Now at</th><th class="rm-tt-head">Transit time (hrs)<br><span>Best month · Last 30 days</span></th><th class="num">Time lapsed (hrs)</th><th class="num">Km left</th><th>Status</th><th>Rake ID</th></tr>
+            <tr><th>Loaded</th><th>Source</th><th>Sub-commodity</th><th class="num">Wagons</th><th>Now at</th><th class="rm-tt-head">Transit Time (hrs <span class="rm-tt-key">Rakes Count</span>)<br><span>Best month · Last 30 days</span></th><th class="num">Time lapsed (hrs)</th><th class="num">Km left</th><th>Status</th><th>Rake ID</th></tr>
         </thead>
         <tbody>
             {% for rake in rakes %}
             {% if loop.changed(rake.plant, rake.section) %}
             <tr class="rm-group" id="{{ group_id(rake.plant, rake.section) }}"><th colspan="10">{{ rake.plant }} · {{ rake.section }}</th></tr>
             {% endif %}
-            <tr class="rm-rake{% if rake.stabled %} rm-stabled{% endif %}" id="{{ rake.anchor }}">
+            {{ rake_rows(rake, '', failed, plant, missing) }}
+            {% endfor %}
+        </tbody>
+    </table>
+    {% for section, names in suggestions.items() %}
+    <datalist id="rm-list-{{ section|lower|replace(' ', '-') }}">
+        {% for name in names %}<option value="{{ name }}"></option>{% endfor %}
+    </datalist>
+    {% endfor %}
+    <template id="rm-line-template">{{ entry_line('', '', '') }}</template>
+</div>
+<div class="card">
+    <h3 style="margin-top: 0;">Rakes by Commodity and Source</h3>
+    <p style="margin: 0 0 12px; color: #52606d; font-size: 13px;">The rakes above, for sub-commodity entry: Coal, Imported Coal, then Iron Ore, each by source of loading, oldest loading first.</p>
+    <table class="rm-table rm-rakes">
+        <thead>
+            <tr><th>Loaded</th><th>Plant</th><th>Sub-commodity</th><th class="num">Wagons</th><th>Now at</th><th class="rm-tt-head">Transit Time (hrs <span class="rm-tt-key">Rakes Count</span>)<br><span>Best month · Last 30 days</span></th><th class="num">Time lapsed (hrs)</th><th class="num">Km left</th><th>Status</th><th>Rake ID</th></tr>
+        </thead>
+        <tbody>
+            {% for rake in by_source %}
+            {# loop.changed keeps one value per loop, so the two headings compare with the previous rake. #}
+            {% set before = loop.previtem %}
+            {% if loop.first or before.section != rake.section %}
+            <tr class="rm-group rm-commodity"><th colspan="10">{{ rake.section }}</th></tr>
+            {% endif %}
+            {% if loop.first or before.section != rake.section or before.source != rake.source %}
+            <tr class="rm-group rm-source"><th colspan="10">{{ rake.section }} · {{ rake.source }}</th></tr>
+            {% endif %}
+            {{ rake_rows(rake, 'src', failed, plant, missing) }}
+            {% endfor %}
+        </tbody>
+    </table>
+</div>
+{% endif %}
+{% if rakes %}
+<script>
+    // "+ Add another" adds an empty line to its rake's form, for a mixed load.
+    document.addEventListener("click", (event) => {
+        const button = event.target.closest(".rm-add");
+        if (!button) return;
+        const form = button.closest("form");
+        const line = document.getElementById("rm-line-template").content.firstElementChild.cloneNode(true);
+        const name = line.querySelector("[name=sub_commodity]");
+        name.setAttribute("list", form.dataset.list);
+        form.querySelector(".rm-lines").append(line);
+        name.focus();
+    });
+</script>
+{% elif imported_at %}
+<div class="card">{% if missing_only %}Every rake here has its sub-commodity entered.{% else %}No loaded ore or coal rakes in this list.{% endif %}</div>
+{% endif %}
+{% endblock %}
+
+{# A rake's row and its sub-commodity form. table is '' for the rake list, 'src' for the list by commodity
+   and source, whose rows show the plant in place of the source and whose ids start with "src-". #}
+{% macro rake_rows(rake, table, failed, plant, missing) %}
+            {% set row_id = ('src-' if table else '') ~ rake.anchor %}
+            <tr class="rm-rake{% if rake.stabled %} rm-stabled{% endif %}" id="{{ row_id }}">
                 <td data-label="Loaded">{{ rake.loaded }}</td>
+                {% if table %}
+                <td data-label="Plant">{{ rake.plant }}{% if rake.siding %} &rarr; {{ rake.siding }}{% endif %}</td>
+                {% else %}
                 <td data-label="Source">{{ rake.source }}{% if rake.siding %} &rarr; {{ rake.siding }}{% endif %}</td>
+                {% endif %}
                 <td data-label="Sub-commodity"><span>
                     {% if not rake.parts %}<span class="rm-missing">Not entered</span>
                     {% elif rake.parts|length == 1 and rake.parts[0][1] == rake.wagons %}{{ rake.parts[0][0] }}
@@ -170,13 +236,14 @@
                 <td data-label="Rake ID">{{ rake.rake_id or '—' }}</td>
             </tr>
             {% if rake.can_enter %}
-            {% set retry = failed if failed and failed.anchor == rake.anchor else None %}
+            {% set retry = failed if failed and failed.anchor == rake.anchor and failed.table == table else None %}
             {% set list_id = 'rm-list-' ~ rake.section|lower|replace(' ', '-') %}
             <tr class="rm-entry">
                 <td colspan="10">
                     <details{% if retry %} open{% endif %}>
                         <summary>{{ 'Edit' if rake.parts else 'Add' }}</summary>
-                        <form method="post" action="{{ url_for('raw_material_status') }}#{{ rake.anchor }}" data-list="{{ list_id }}">
+                        <form method="post" action="{{ url_for('raw_material_status') }}#{{ row_id }}" data-list="{{ list_id }}">
+                            <input type="hidden" name="table" value="{{ table }}">
                             <input type="hidden" name="rake_id" value="{{ rake.rake_id }}">
                             <input type="hidden" name="sttn_from" value="{{ rake.sttn_from or '' }}">
                             <input type="hidden" name="ldng_time" value="{{ rake.ldng_time or '' }}">
@@ -198,30 +265,4 @@
                 </td>
             </tr>
             {% endif %}
-            {% endfor %}
-        </tbody>
-    </table>
-    {% for section, names in suggestions.items() %}
-    <datalist id="rm-list-{{ section|lower|replace(' ', '-') }}">
-        {% for name in names %}<option value="{{ name }}"></option>{% endfor %}
-    </datalist>
-    {% endfor %}
-    <template id="rm-line-template">{{ entry_line('', '', '') }}</template>
-</div>
-<script>
-    // "+ Add another" adds an empty line to its rake's form, for a mixed load.
-    document.addEventListener("click", (event) => {
-        const button = event.target.closest(".rm-add");
-        if (!button) return;
-        const form = button.closest("form");
-        const line = document.getElementById("rm-line-template").content.firstElementChild.cloneNode(true);
-        const name = line.querySelector("[name=sub_commodity]");
-        name.setAttribute("list", form.dataset.list);
-        form.querySelector(".rm-lines").append(line);
-        name.focus();
-    });
-</script>
-{% elif imported_at %}
-<div class="card">{% if missing_only %}Every rake here has its sub-commodity entered.{% else %}No loaded ore or coal rakes in this list.{% endif %}</div>
-{% endif %}
-{% endblock %}
+{% endmacro %}

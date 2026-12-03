@@ -26,8 +26,8 @@ def client(monkeypatch):
 
 
 def rake(rake_id="R1", dest="HSPG", cmdt="IOST", empty="L", ldng="23-11-2026 10:00", dept="", units="58+1", at="DMTO",
-         cnsg="SAIL"):
-    return [rake_id, "BSUA", dest, cmdt, empty, ldng, dept, units, at, "DP", cnsg]
+         cnsg="SAIL", src="BSUA"):
+    return [rake_id, src, dest, cmdt, empty, ldng, dept, units, at, "DP", cnsg]
 
 
 def send(client, *rows):
@@ -67,6 +67,31 @@ def test_order_and_filters(client):
          rake("COAL", cmdt="STC"), rake("BHILAI", dest="BSPC"))
     assert listed() == ["BHILAI", "NEAR", "FAR", "COAL", "IMP"]
     assert listed(plant="BSP") == ["BHILAI"]
+
+
+def test_list_by_commodity_then_source_then_loading(client):
+    send(client, rake("ORE"), rake("IMP", cmdt="IMCL"), rake("C-DMTO-LATE", cmdt="STC", src="DMTO", ldng="24-11-2026 10:00"),
+         rake("C-BSUA", cmdt="STC"), rake("C-DMTO-EARLY", cmdt="STC", src="DMTO", dest="BSPC"))
+    data = rakes_app.raw_material_data()
+    assert [r.rake_id for r in data["by_source"]] == ["C-BSUA", "C-DMTO-EARLY", "C-DMTO-LATE", "IMP", "ORE"]
+    assert [r.rake_id for r in rakes_app.raw_material_data(plant="BSP")["by_source"]] == ["C-DMTO-EARLY"]
+    page = client.get("/raw_materials").get_data(as_text=True)
+    assert "Rakes by Commodity and Source" in page
+    # One heading per commodity and per source, however many rakes it has.
+    assert page.count('rm-commodity"><th colspan="10">Coal<') == 1
+    assert page.count(">Coal · BARSUA (BSUA)<") == 1 and page.count(">Coal · DUMETRA (DMTO)<") == 1
+    assert 'id="src-rake-C-BSUA' in page and 'name="table" value="src"' in page
+
+
+def test_saving_from_the_list_by_source_returns_to_it(client):
+    send(client, rake())
+    reply = save(client, ["Full Lump"], ["58"], table="src")
+    assert reply.status_code == 303 and "#src-rake-R1" in reply.location
+    assert "#rake-R1" in save(client, ["Full Lump"], ["58"]).location
+    # A failed entry opens the form only in the table it was typed in.
+    page = save(client, ["Typed Grade"], ["10"], table="src").get_data(as_text=True)
+    assert page.count('value="Typed Grade"') == 1
+    assert page.index('value="Typed Grade"') > page.index("Rakes by Commodity and Source")
 
 
 def test_row_shows_the_listed_values(client):
@@ -191,7 +216,9 @@ def test_isp_imported_coal_shows_its_siding_after_the_source(client):
     assert sidings == {"BURN": "BCME", "IISCO": "IISD", "ORE": None, "RSP": None}
     page = " ".join(client.get("/raw_materials").get_data(as_text=True).split())
     assert "BARSUA (BSUA) &rarr; BCME</td>" in page and "BARSUA (BSUA) &rarr; IISD</td>" in page
-    assert page.count("&rarr;") == 2
+    # The list by commodity and source shows the plant and its siding in place of the source.
+    assert "ISP &rarr; BCME</td>" in page and "ISP &rarr; IISD</td>" in page
+    assert page.count("&rarr;") == 4
 
 
 def test_saved_rake_stays_in_view_under_the_not_entered_filter(client):
@@ -223,7 +250,7 @@ def test_rake_shows_route_transit_times_and_time_lapsed(client, monkeypatch):
     assert 9.9 <= first.lapsed_hrs <= 10.1
     assert second.transit == {"best": None, "current": None}
     page = client.get("/raw_materials").get_data(as_text=True)
-    assert "Transit time (hrs)" in page and "Time lapsed (hrs)" in page
+    assert "Transit Time (hrs " in page and 'class="rm-tt-key"' in page and "Time lapsed (hrs)" in page
     assert page.index("Time lapsed (hrs)") < page.index("Km left")
     assert '<div class="rm-tt-avg">32.0</div>' in page
 

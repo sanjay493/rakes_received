@@ -1743,9 +1743,14 @@ def raw_material_data(plant="", missing_only=False, keep=""):
                               r.distance_km is None, r.distance_km or 0, r.rake_id or ""))
     if plant:
         rakes = [rake for rake in rakes if rake.plant == plant]
+    listed = [rake for rake in rakes if not (missing_only and rake.parts) or rake.anchor == keep]
+    # The same rakes for entry by commodity, then source of loading, oldest loading first (the sort is stable).
+    by_source = sorted(listed, key=lambda r: (raw_rules.SUMMARY_SECTIONS.index(r.section), r.source.casefold(),
+                                              raw_rules.loading_time(r.ldng_time) or datetime.max))
     return {
         "imported_at": imported_at,
-        "rakes": [rake for rake in rakes if not (missing_only and rake.parts) or rake.anchor == keep],
+        "rakes": listed,
+        "by_source": by_source,
         "summary": raw_rules.summary(rakes, PLANTS),
         "tonnes_per_wagon": raw_rules.TONNES_PER_WAGON,
         "suggestions": {section: sorted(names.values(), key=str.casefold) for section, names in suggestions.items()},
@@ -1801,13 +1806,15 @@ def raw_material_status():
         return render_template("raw_materials.html", **data)
 
     anchor, errors = save_sub_commodities(request.form)
+    # The form came from the rake list ("") or the list by commodity and source ("src").
+    table = "src" if request.form.get("table") == "src" else ""
     if not errors:
         return redirect(url_for(
             "raw_material_status", plant=plant or None, missing="1" if missing_only else None,
-            saved=anchor if missing_only else None, _anchor=anchor), 303)
+            saved=anchor if missing_only else None, _anchor=f"src-{anchor}" if table else anchor), 303)
     # Show the page again: the rake's form with what was typed, or a notice if the rake has gone.
     failed = anchor and {
-        "anchor": anchor, "errors": errors,
+        "anchor": anchor, "errors": errors, "table": table,
         "lines": list(zip_longest(request.form.getlist("sub_commodity"), request.form.getlist("wagons"), fillvalue="")),
     }
     data = raw_material_data(plant, missing_only, keep=anchor or "")
