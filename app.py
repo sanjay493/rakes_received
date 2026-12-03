@@ -6,7 +6,7 @@ from collections import Counter
 from itertools import zip_longest
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import create_engine, func, text, Column, Integer, String, Float, Date, DateTime, UniqueConstraint
+from sqlalchemy import bindparam, create_engine, func, text, Column, Integer, String, Float, Date, DateTime, UniqueConstraint
 from sqlalchemy.engine import URL
 from sqlalchemy.orm import declarative_base
 from sqlalchemy.orm import sessionmaker
@@ -115,7 +115,8 @@ class Rake(Base):
     transit_time_hrs = Column(Float)
 
     sttn_from = Column(String, index=True)
-    sttn_to = Column(String, index=True)
+    sttn_to = Column(String, index=True)  # The plant (BSL, ISP, ...)
+    sttn_to_code = Column(String)  # The station the rake arrived at (BCME or IISD for ISP), if known
 
     cmdt = Column(String, index=True)
     commodity = Column(String)
@@ -360,6 +361,25 @@ DESTINATION_PLANTS = {
     "HSPG": "RSP",
     "NHSB": "RSP",
 }
+
+
+def add_destination_station(db_engine):
+    """Give the received rakes table its sttn_to_code column if it lacks it, and fill it for the rakes of a
+    plant with only one station. Rakes of a plant with two (ISP, RSP) get theirs when re-uploaded."""
+    with db_engine.begin() as db:
+        columns = [row[1] for row in db.exec_driver_sql("PRAGMA table_info(rakes)")]
+        if "sttn_to_code" not in columns:
+            db.exec_driver_sql("ALTER TABLE rakes ADD COLUMN sttn_to_code VARCHAR")
+        stations = {}
+        for station, plant in DESTINATION_PLANTS.items():
+            stations.setdefault(plant, []).append(station)
+        for plant, codes in stations.items():
+            if len(codes) == 1:
+                db.execute(text("UPDATE rakes SET sttn_to_code = :code WHERE sttn_to = :plant AND sttn_to_code IS NULL"),
+                           {"code": codes[0], "plant": plant})
+
+
+add_destination_station(engine)
 
 # In-Bound report only. The Rakes Received dashboard counts just DESTINATION_PLANTS.
 PELLET_AGENTS = ["PMRN", "MOMG", "GFMK", "SSPL", "NKKH"]
@@ -644,7 +664,8 @@ def clean_data(df):
     clean_sttn_from = ["BNDM","DSPY"]
     df = df[~df["sttn_from"].isin(clean_sttn_from)]
 
-    # Standardize destination codes
+    # Standardize destination codes, keeping the station the rake arrived at
+    df["sttn_to_code"] = df["sttn_to"]
     df["sttn_to"] = df["sttn_to"].replace(DESTINATION_PLANTS)
 
     # Drop invalid rows
@@ -656,7 +677,7 @@ def clean_data(df):
 # ------------------ INSERT WITH DEDUP ------------------
 def insert_cleaned_data(df):
     if df.empty:
-        return 0, 0
+        return 0, 0, 0
 
     session = SessionDB()
     inserted = 0
@@ -672,6 +693,7 @@ def insert_cleaned_data(df):
                 "transit_time_hrs": row["transit_time_hrs"],
                 "sttn_from": row["sttn_from"],
                 "sttn_to": row["sttn_to"],
+                "sttn_to_code": row["sttn_to_code"],
                 "cmdt": row["cmdt"],
                 "commodity": row["commodity"],
                 "rake_type": row["rake_type"],
@@ -700,12 +722,31 @@ def insert_cleaned_data(df):
         inserted, skipped = fallback_insert(session, records)
         total = inserted + skipped
 
+    try:
+        filled = fill_destination_stations(session, records)
     finally:
         session.close()
 
     skipped = total - inserted
-    print(f"Upload summary -> Inserted: {inserted}  Skipped/duplicates: {skipped}")
-    return inserted, skipped
+    print(f"Upload summary -> Inserted: {inserted}  Skipped/duplicates: {skipped}  Stations filled: {filled}")
+    return inserted, skipped, filled
+
+RAKE_KEY = ["received_time", "sttn_from", "sttn_to", "cmdt", "rake_type", "dispatched_time"]
+
+def fill_destination_stations(session, records):
+    """Set the arrival station on rakes already saved without one (saved before stations were kept), from
+    re-uploaded records. Returns how many rakes got their station."""
+    params = [{**{f"k_{name}": rec[name] for name in RAKE_KEY}, "k_code": rec["sttn_to_code"]}
+              for rec in records if not any(pd.isna(rec[name]) for name in [*RAKE_KEY, "sttn_to_code"])]
+    if not params:
+        return 0
+    stmt = Rake.__table__.update().where(
+        *(getattr(Rake, name) == bindparam(f"k_{name}") for name in RAKE_KEY),
+        Rake.sttn_to_code.is_(None),
+    ).values(sttn_to_code=bindparam("k_code"))
+    filled = session.execute(stmt, params).rowcount
+    session.commit()
+    return filled
 
 def fallback_insert(session, records):
     inserted = 0
@@ -795,8 +836,8 @@ def import_rakes():
     except (KeyError, TypeError, ValueError) as e:
         return jsonify(error=f"Could not read the table: {e}"), 400
 
-    inserted, skipped = insert_cleaned_data(df_clean)
-    return jsonify(received=len(df_raw), inserted=inserted, skipped=skipped)
+    inserted, skipped, filled = insert_cleaned_data(df_clean)
+    return jsonify(received=len(df_raw), inserted=inserted, skipped=skipped, stations_filled=filled)
 
 def carry_sub_commodities(records, session):
     """Move saved sub-commodity entries to their rake's new loading time, where FOIS revised it before the
@@ -1635,25 +1676,26 @@ def rake_anchor(trip):
     return "rake-" + re.sub(r"[^A-Za-z0-9]+", "-", "-".join(trip))
 
 def transit_key(rake):
-    """(commodity name, plant, source code) of an In-Bound rake, as received rakes are counted."""
-    return (commodity_name(str(rake.cmdt or "")), DESTINATION_PLANTS[rake.sttn_to.strip().upper()],
-            (rake.sttn_from or "").strip().upper())
+    """(commodity name, arrival station, source code) of an In-Bound rake, as received rakes are counted:
+    station-wise, so BCME and IISD (both ISP) have their own transit times."""
+    return (commodity_name(str(rake.cmdt or "")), rake.sttn_to.strip().upper(), (rake.sttn_from or "").strip().upper())
 
 def raw_material_transit(session, rakes, today):
-    """{transit_key: best monthly and last 30 days' transit time} for the routes of the given rakes."""
+    """{transit_key: best monthly and last 30 days' transit time} for the routes of the given rakes. Received
+    rakes whose arrival station isn't known (saved before stations were kept, not re-uploaded) don't count."""
     keys = {transit_key(rake) for rake in rakes}
     if not keys:
         return {}
     since = datetime.combine(today - timedelta(days=1 + raw_rules.BEST_MONTH_DAYS), datetime.min.time())
-    rows = session.query(Rake.commodity, Rake.sttn_to, Rake.sttn_from, Rake.received_time, Rake.transit_time_hrs).filter(
+    rows = session.query(Rake.commodity, Rake.sttn_to_code, Rake.sttn_from, Rake.received_time, Rake.transit_time_hrs).filter(
         Rake.received_time >= since,
-        Rake.sttn_to.in_({plant for _, plant, _ in keys}),
+        Rake.sttn_to_code.in_({station for _, station, _ in keys}),
         Rake.commodity.in_({name for name, _, _ in keys}),
     ).all()
     return raw_rules.monthly_transit(
-        (((commodity, plant, (source or "").strip().upper()), received, hours)
-         for commodity, plant, source, received, hours in rows
-         if (commodity, plant, (source or "").strip().upper()) in keys),
+        (((commodity, station, (source or "").strip().upper()), received, hours)
+         for commodity, station, source, received, hours in rows
+         if (commodity, station, (source or "").strip().upper()) in keys),
         today)
 
 def raw_material_data(plant="", missing_only=False, keep=""):
@@ -1965,8 +2007,10 @@ def upload():
         try:
             df_raw = pd.read_csv(file.stream)
             df_clean = clean_data(df_raw)
-            inserted, skipped = insert_cleaned_data(df_clean)
+            inserted, skipped, filled = insert_cleaned_data(df_clean)
             msg = f"Processed. Inserted: {inserted}, Skipped (duplicates/old): {skipped}"
+            if filled:
+                msg += f", Arrival station filled on earlier rakes: {filled}"
         except Exception as e:
             msg = f"Error processing file: {str(e)}"
             print(msg)

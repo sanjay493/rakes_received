@@ -206,9 +206,13 @@ def test_rake_shows_route_transit_times_and_time_lapsed(client, monkeypatch):
     session = rakes_app.SessionDB()
     for received, hours in ((now - rakes_app.timedelta(days=40), 20.0), (now, 30.0), (now, 34.0)):
         session.add(rakes_app.Rake(received_time=received, transit_time_hrs=hours, sttn_from="BSUA",
-                                   sttn_to="RSP", commodity="IRON ORE"))
+                                   sttn_to="RSP", sttn_to_code="HSPG", commodity="IRON ORE"))
     session.add(rakes_app.Rake(received_time=now, transit_time_hrs=99.0, sttn_from="BSUA", sttn_to="RSP",
-                               commodity="COAL"))  # Another commodity's route
+                               sttn_to_code="HSPG", commodity="COAL"))  # Another commodity's route
+    session.add(rakes_app.Rake(received_time=now, transit_time_hrs=77.0, sttn_from="BSUA", sttn_to="RSP",
+                               sttn_to_code="NHSB", commodity="IRON ORE"))  # The plant's other station
+    session.add(rakes_app.Rake(received_time=now, transit_time_hrs=88.0, sttn_from="BSUA", sttn_to="RSP",
+                               commodity="IRON ORE", cmdt="X"))  # Arrival station not known
     session.commit()
     session.close()
     loaded = (now - rakes_app.timedelta(hours=10)).strftime("%d-%m-%Y %H:%M")
@@ -222,6 +226,52 @@ def test_rake_shows_route_transit_times_and_time_lapsed(client, monkeypatch):
     assert "Transit time (hrs)" in page and "Time lapsed (hrs)" in page
     assert page.index("Time lapsed (hrs)") < page.index("Km left")
     assert '<div class="rm-tt-avg">32.0</div>' in page
+
+
+RECEIVED_COLUMNS = ["Sr No", "Received Time", "Dispatched Time", "Transit Time", "Sttn From", "Sttn To", "Cmdt",
+                    "Totl Unts", "Rake Type"]
+
+
+def received(dest, hours, day):
+    return ["1", f"{day}-11-2026 10:00", f"{day - 2}-11-2026 10:00", f"{hours}:00", "HDCB", dest, "IMCL", "58", "BOXN"]
+
+
+def test_received_rakes_keep_their_arrival_station(client):
+    rows = [received("BCME", 50, 20), received("IISD", 60, 21), received("IISD", 70, 22)]
+    reply = client.post("/api/rakes", json={"columns": RECEIVED_COLUMNS, "rows": rows}, headers=AUTH)
+    assert reply.get_json() == {"received": 3, "inserted": 3, "skipped": 0, "stations_filled": 0}
+    session = rakes_app.SessionDB()
+    saved = sorted((r.sttn_to, r.sttn_to_code) for r in session.query(rakes_app.Rake))
+    session.close()
+    assert saved == [("ISP", "BCME"), ("ISP", "IISD"), ("ISP", "IISD")]
+    inbound = [type("R", (), {"cmdt": "IMCL", "sttn_to": dest, "sttn_from": "HDCB"}) for dest in ("BCME", "IISD")]
+    session = rakes_app.SessionDB()
+    transit = rakes_app.raw_material_transit(session, inbound, rakes_app.datetime(2026, 11, 29).date())
+    session.close()
+    assert transit[("IMPORTED COAL", "BCME", "HDCB")]["current"] == {"avg": 50.0, "count": 1}
+    assert transit[("IMPORTED COAL", "IISD", "HDCB")]["current"] == {"avg": 65.0, "count": 2}
+
+
+def test_reupload_fills_the_arrival_station_of_earlier_rakes(client):
+    rows = [received("BCME", 50, 20), received("IISD", 60, 21)]
+    client.post("/api/rakes", json={"columns": RECEIVED_COLUMNS, "rows": rows}, headers=AUTH)
+    session = rakes_app.SessionDB()
+    session.query(rakes_app.Rake).update({"sttn_to_code": None})  # As saved before stations were kept
+    session.commit()
+    reply = client.post("/api/rakes", json={"columns": RECEIVED_COLUMNS, "rows": rows}, headers=AUTH)
+    assert reply.get_json() == {"received": 2, "inserted": 0, "skipped": 2, "stations_filled": 2}
+    assert sorted(r.sttn_to_code for r in session.query(rakes_app.Rake)) == ["BCME", "IISD"]
+    session.close()
+
+
+def test_startup_fills_the_station_of_one_station_plants(client):
+    session = rakes_app.SessionDB()
+    session.add(rakes_app.Rake(received_time=rakes_app.datetime(2026, 11, 1), sttn_from="A", sttn_to="BSL", cmdt="X"))
+    session.add(rakes_app.Rake(received_time=rakes_app.datetime(2026, 11, 1), sttn_from="A", sttn_to="ISP", cmdt="X"))
+    session.commit()
+    rakes_app.add_destination_station(rakes_app.engine)
+    assert sorted((r.sttn_to, r.sttn_to_code) for r in session.query(rakes_app.Rake)) == [("BSL", "BSCS"), ("ISP", None)]
+    session.close()
 
 
 def test_rakes_are_listed_oldest_loading_first(client):
