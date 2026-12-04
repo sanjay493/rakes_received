@@ -4,6 +4,7 @@ import plotly.graph_objs as go
 import hmac, math, os, io, re, shutil, zipfile
 from collections import Counter
 from itertools import zip_longest
+from types import SimpleNamespace
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import bindparam, create_engine, func, text, Column, Integer, String, Float, Date, DateTime, UniqueConstraint
@@ -17,6 +18,7 @@ from inbound_exports import build_excel, build_gist_pdf, build_pdf
 import commodity_exports
 import indent_exports
 import raw_material_exports
+import received_exports
 import indents as indent_rules
 import raw_materials as raw_rules
 import rake_trips as trip_rules
@@ -406,14 +408,25 @@ def station_code(value):
     return code if re.fullmatch(r"[A-Z0-9]{1,4}", code) else None
 
 def missing_distance_pairs(rakes, session):
-    """(station, yard) pairs for rakes going to the plants or agents that have never been looked up."""
+    """(station, yard) pairs for rakes going to the plants or agents that have never been looked up: from
+    where each rake is now, and for Raw Material Status rakes also from their source, for the share left."""
     known = set(session.query(RailDistance.from_code, RailDistance.to_code).all())
     pairs = set()
     for rake in rakes:
-        pair = (station_code(rake.crnt_locn), station_code(rake.sttn_to))
-        if all(pair) and pair[1] in INBOUND_DESTINATIONS and pair[0] != pair[1] and pair not in known:
-            pairs.add(pair)
+        starts = [rake.crnt_locn, rake.sttn_from] if raw_material_section(rake) else [rake.crnt_locn]
+        for start in starts:
+            pair = (station_code(start), station_code(rake.sttn_to))
+            if all(pair) and pair[1] in INBOUND_DESTINATIONS and pair[0] != pair[1] and pair not in known:
+                pairs.add(pair)
     return sorted(pairs)
+
+def share_left_pct(rake, km_left, distances):
+    """Km left as a whole % of the rail distance from the rake's source to its yard, or None if either
+    isn't known. Capped at 100, as a detour can leave a rake farther away than its source."""
+    total = distances.get((station_code(rake.sttn_from), station_code(rake.sttn_to)))
+    if km_left is None or not total:
+        return None
+    return min(100, round(100 * km_left / total))
 
 def missing_station_codes(rakes, session):
     """Codes with no name in the station mappings that have never been looked up on FOIS: the source and
@@ -1728,6 +1741,7 @@ def raw_material_data(plant="", missing_only=False, keep=""):
         rake.can_enter = bool(trip[0])
         rake.anchor = rake_anchor(trip)
         rake.distance_km = distance_left_km(rake, distances)
+        rake.left_pct = share_left_pct(rake, rake.distance_km, distances)
         rake.source = station_label((rake.sttn_from or "").strip().upper())
         rake.siding = rake.sttn_to.strip().upper() if (rake.plant, rake.section) in raw_rules.SIDING_SHOWN else None
         rake.location =station_label((rake.crnt_locn or "").strip().upper())
@@ -1744,13 +1758,19 @@ def raw_material_data(plant="", missing_only=False, keep=""):
     if plant:
         rakes = [rake for rake in rakes if rake.plant == plant]
     listed = [rake for rake in rakes if not (missing_only and rake.parts) or rake.anchor == keep]
-    # The same rakes for entry by commodity, then source of loading, oldest loading first (the sort is stable).
-    by_source = sorted(listed, key=lambda r: (raw_rules.SUMMARY_SECTIONS.index(r.section), r.source.casefold(),
-                                              raw_rules.loading_time(r.ldng_time) or datetime.max))
+    # The same rakes for entry: by day of loading (oldest first, unreadable last), then commodity, then source
+    # station code, then time of loading.
+    for rake in listed:
+        loaded_at = raw_rules.loading_time(rake.ldng_time)
+        rake.loaded_day = loaded_at.strftime("%d-%m-%Y") if loaded_at else "No date"
+        rake.source_code = station_code(rake.sttn_from) or (rake.sttn_from or "").strip().upper()
+    by_date = sorted(listed, key=lambda r: (
+        raw_rules.loading_time(r.ldng_time) is None, (raw_rules.loading_time(r.ldng_time) or datetime.max).date(),
+        raw_rules.SUMMARY_SECTIONS.index(r.section), r.source_code, raw_rules.loading_time(r.ldng_time) or datetime.max))
     return {
         "imported_at": imported_at,
         "rakes": listed,
-        "by_source": by_source,
+        "by_date": by_date,
         "summary": raw_rules.summary(rakes, PLANTS),
         "tonnes_per_wagon": raw_rules.TONNES_PER_WAGON,
         "suggestions": {section: sorted(names.values(), key=str.casefold) for section, names in suggestions.items()},
@@ -1845,6 +1865,133 @@ def raw_material_excel():
 @app.route("/raw_materials/report.pdf")
 def raw_material_pdf():
     return raw_material_download(raw_material_exports.build_pdf, ".pdf", "application/pdf")
+
+# ------------------ RECEIVED RAKES BY SUB-COMMODITY ------------------
+
+RECEIVED_DEFAULT_DAYS = 7  # The page opens on the last 7 days, today included
+RECEIVED_MAX_DAYS = 92
+TRIP_LOOKBACK_DAYS = 90  # In-Bound lists this far before the first day are searched for the rakes' trips
+
+def received_range(start_text, end_text, today):
+    """(first day, last day, error) of the dates asked for, the last RECEIVED_DEFAULT_DAYS by default.
+    Dates the page can't use give the default range with an error to show."""
+    default = (today - timedelta(days=RECEIVED_DEFAULT_DAYS - 1), today, None)
+    if not start_text and not end_text:
+        return default
+    try:
+        start = datetime.strptime(start_text, "%Y-%m-%d").date()
+        end = datetime.strptime(end_text, "%Y-%m-%d").date()
+    except ValueError:
+        return (*default[:2], "Choose both dates.")
+    if start > end:
+        return (*default[:2], "The first day is after the last day.")
+    if (end - start).days >= RECEIVED_MAX_DAYS:
+        return (*default[:2], f"Choose at most {RECEIVED_MAX_DAYS} days.")
+    return start, end, None
+
+def inbound_trips(session, since):
+    """The latest version of each departed ore and coal trip to the plants in the In-Bound lists received
+    since the given time, by trip key. A trip is in many lists, so SQL keeps one row per version of it, and
+    only the columns needed: the lists hold hundreds of thousands of rows."""
+    columns = (InboundRake.rake_id, InboundRake.sttn_from, InboundRake.sttn_to, InboundRake.cmdt, InboundRake.cnsg,
+               InboundRake.loaded_empty, InboundRake.totl_unts, InboundRake.ldng_time, InboundRake.dept_time)
+    rows = session.query(*columns, func.max(InboundRake.imported_at).label("seen")).filter(
+        InboundRake.imported_at >= since, InboundRake.dept_time.isnot(None), InboundRake.dept_time != "",
+        func.upper(func.trim(InboundRake.sttn_to)).in_(DESTINATION_PLANTS),
+    ).group_by(*columns).order_by("seen").all()
+    trips = (SimpleNamespace(**row._mapping) for row in rows)
+    return {raw_rules.trip_key(trip): trip for trip in trips if raw_material_section(trip)}
+
+def received_sub_commodity_data(plant="", start_text="", end_text=""):
+    """Everything the Received by Sub-commodity page shows: the ore and coal rakes received at the plants
+    in the days chosen, each with the sub-commodity entered while it was on the way, and daily totals."""
+    today = datetime.now(IST).date()
+    start, end, error = received_range(start_text, end_text, today)
+    sections = {name: section for section, names in raw_rules.SECTIONS for name in names}
+    session = SessionDB()
+    try:
+        query = session.query(Rake).filter(
+            Rake.received_time >= datetime.combine(start, datetime.min.time()),
+            Rake.received_time < datetime.combine(end + timedelta(days=1), datetime.min.time()),
+            Rake.commodity.in_(sections),
+        )
+        if plant:
+            query = query.filter(Rake.sttn_to == plant)
+        received = query.all()
+        trips = inbound_trips(session, datetime.combine(start - timedelta(days=TRIP_LOOKBACK_DAYS), datetime.min.time()))
+        entries = {}
+        for line in session.query(RakeSubCommodity).order_by(RakeSubCommodity.line_no).all():
+            entries.setdefault((line.rake_id, line.sttn_from, line.ldng_time), []).append((line.sub_commodity, line.wagons))
+    finally:
+        session.close()
+
+    def code(value):
+        return (value or "").strip().upper() or None
+
+    links = raw_rules.link_received(
+        [(rake.id, code(rake.sttn_from), rake.sttn_to, code(rake.sttn_to_code), code(rake.cmdt), rake.totl_unts,
+          rake.dispatched_time) for rake in received],
+        [(key, code(trip.sttn_from), DESTINATION_PLANTS.get(code(trip.sttn_to)), code(trip.sttn_to), code(trip.cmdt),
+          raw_rules.wagon_count(trip.totl_unts), raw_rules.loading_time(trip.dept_time)) for key, trip in trips.items()],
+    )
+    rakes = []
+    for rake in received:
+        link = links[rake.id]
+        linked = link not in (raw_rules.NOT_LINKED, raw_rules.UNCLEAR)
+        rakes.append(SimpleNamespace(
+            day=rake.received_time.strftime("%d-%m-%Y"),
+            received=rake.received_time,
+            dispatched=rake.dispatched_time,
+            plant=rake.sttn_to,
+            station=rake.sttn_to_code,
+            section=sections[rake.commodity],
+            source=station_label(code(rake.sttn_from) or ""),
+            source_code=code(rake.sttn_from) or "",
+            wagons=rake.totl_unts,
+            transit_hrs=rake.transit_time_hrs,
+            rake_id=link[0] if linked else None,
+            parts=entries.get(link, []) if linked else [],
+            # Why a rake has no sub-commodity: not entered, or its trip not found for sure.
+            reason=raw_rules.NOT_ENTERED if linked else
+                   "Not found in In-Bound lists" if link == raw_rules.NOT_LINKED else "Unclear: two rakes fit",
+        ))
+    order = {section: number for number, section in enumerate(raw_rules.SUMMARY_SECTIONS)}
+    rakes.sort(key=lambda r: (r.received.date(), order[r.section], r.received, r.source_code))
+    return {
+        "rakes": rakes,
+        "totals": raw_rules.received_summary(rakes),
+        "tonnes_per_wagon": raw_rules.TONNES_PER_WAGON,
+        "plants": PLANTS,
+        "plant": plant,
+        "start": start,
+        "end": end,
+        "error": error,
+        "entered": sum(1 for rake in rakes if rake.parts),
+    }
+
+@app.route("/received_sub_commodities")
+def received_sub_commodities():
+    """Ore and coal rakes received at the plants, day by day, with the sub-commodities entered on the way."""
+    data = received_sub_commodity_data(request.args.get("plant", ""), request.args.get("start", ""),
+                                       request.args.get("end", ""))
+    return render_template("received_sub_commodities.html", **data)
+
+def received_sub_commodity_download(build, extension, mimetype):
+    """Send the Received by Sub-commodity report as a file, for the page's plant and days."""
+    data = received_sub_commodity_data(request.args.get("plant", ""), request.args.get("start", ""),
+                                       request.args.get("end", ""))
+    parts = ["received_by_sub_commodity", data["plant"], data["start"].strftime("%Y%m%d"), data["end"].strftime("%Y%m%d")]
+    return send_file(io.BytesIO(build(data)), mimetype=mimetype, as_attachment=True,
+                     download_name="_".join(filter(None, parts)) + extension)
+
+@app.route("/received_sub_commodities/report.xlsx")
+def received_sub_commodity_excel():
+    return received_sub_commodity_download(
+        received_exports.build_excel, ".xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+
+@app.route("/received_sub_commodities/report.pdf")
+def received_sub_commodity_pdf():
+    return received_sub_commodity_download(received_exports.build_pdf, ".pdf", "application/pdf")
 
 @app.route("/inbound/extension.zip")
 def inbound_extension():

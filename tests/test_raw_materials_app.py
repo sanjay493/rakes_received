@@ -69,18 +69,23 @@ def test_order_and_filters(client):
     assert listed(plant="BSP") == ["BHILAI"]
 
 
-def test_list_by_commodity_then_source_then_loading(client):
-    send(client, rake("ORE"), rake("IMP", cmdt="IMCL"), rake("C-DMTO-LATE", cmdt="STC", src="DMTO", ldng="24-11-2026 10:00"),
-         rake("C-BSUA", cmdt="STC"), rake("C-DMTO-EARLY", cmdt="STC", src="DMTO", dest="BSPC"))
+def test_list_by_day_then_commodity_then_source_code(client):
+    send(client, rake("ORE-23"), rake("IMP-23", cmdt="IMCL"), rake("C-DMTO-24", cmdt="STC", src="DMTO", ldng="24-11-2026 08:00"),
+         rake("C-BSUA-23-LATE", cmdt="STC", ldng="23-11-2026 22:00"), rake("C-DMTO-23", cmdt="STC", src="DMTO", dest="BSPC"),
+         rake("C-BSUA-23-EARLY", cmdt="STC", ldng="23-11-2026 01:00"), rake("ORE-NO-DATE", ldng=""))
     data = rakes_app.raw_material_data()
-    assert [r.rake_id for r in data["by_source"]] == ["C-BSUA", "C-DMTO-EARLY", "C-DMTO-LATE", "IMP", "ORE"]
-    assert [r.rake_id for r in rakes_app.raw_material_data(plant="BSP")["by_source"]] == ["C-DMTO-EARLY"]
+    assert [r.rake_id for r in data["by_date"]] == [
+        "C-BSUA-23-EARLY", "C-BSUA-23-LATE", "C-DMTO-23", "IMP-23", "ORE-23", "C-DMTO-24", "ORE-NO-DATE"]
+    assert [r.rake_id for r in rakes_app.raw_material_data(plant="BSP")["by_date"]] == ["C-DMTO-23"]
     page = client.get("/raw_materials").get_data(as_text=True)
     assert "Rakes by Commodity and Source" in page
-    # One heading per commodity and per source, however many rakes it has.
-    assert page.count('rm-commodity"><th colspan="10">Coal<') == 1
-    assert page.count(">Coal · BARSUA (BSUA)<") == 1 and page.count(">Coal · DUMETRA (DMTO)<") == 1
-    assert 'id="src-rake-C-BSUA' in page and 'name="table" value="src"' in page
+    # One heading per day and per commodity of the day, however many rakes it has.
+    assert page.count('rm-day"><th colspan="10">Loaded 23-11-2026<') == 1
+    assert page.count(">23-11-2026 · Coal<") == 1 and page.count(">24-11-2026 · Coal<") == 1
+    assert page.count(">23-11-2026 · Iron Ore<") == 1 and ">Loaded No date<" in page
+    assert page.index(">23-11-2026 · Coal<") < page.index(">23-11-2026 · Imported Coal<") < page.index(">23-11-2026 · Iron Ore<")
+    assert "BARSUA (BSUA) &rarr; RSP</td>" in page
+    assert 'id="src-rake-C-BSUA-23-EARLY' in page and 'name="table" value="src"' in page
 
 
 def test_saving_from_the_list_by_source_returns_to_it(client):
@@ -92,6 +97,24 @@ def test_saving_from_the_list_by_source_returns_to_it(client):
     page = save(client, ["Typed Grade"], ["10"], table="src").get_data(as_text=True)
     assert page.count('value="Typed Grade"') == 1
     assert page.index('value="Typed Grade"') > page.index("Rakes by Commodity and Source")
+
+
+def test_km_left_shows_the_share_of_the_route_left(client):
+    session = rakes_app.SessionDB()
+    for start, km in (("BSUA", 200), ("DMTO", 50), ("XXXX", 260)):
+        session.add(rakes_app.RailDistance(from_code=start, to_code="HSPG", km=km, fetched_at=rakes_app.datetime(2026, 11, 1)))
+    session.commit()
+    session.close()
+    send(client, rake(), rake("FAR", at="XXXX"), rake("NO-ROUTE", src="ZZZZ"))
+    shares = {r.rake_id: (r.distance_km, r.left_pct) for r in rakes_app.raw_material_data()["rakes"]}
+    assert shares == {"R1": (50, 25), "FAR": (260, 100), "NO-ROUTE": (50, None)}
+    page = client.get("/raw_materials").get_data(as_text=True)
+    assert "Km left (% left)" in page and page.count('<span class="rm-pct">(25%)</span>') == 2  # Both tables
+
+
+def test_inbound_send_asks_for_the_source_distance_of_raw_material_rakes(client):
+    result = send(client, rake(), rake("PELLET", cmdt="PIOR", src="ZZZZ"))
+    assert result["missing_distances"] == [{"from": "BSUA", "to": "HSPG"}, {"from": "DMTO", "to": "HSPG"}]
 
 
 def test_row_shows_the_listed_values(client):
@@ -216,9 +239,8 @@ def test_isp_imported_coal_shows_its_siding_after_the_source(client):
     assert sidings == {"BURN": "BCME", "IISCO": "IISD", "ORE": None, "RSP": None}
     page = " ".join(client.get("/raw_materials").get_data(as_text=True).split())
     assert "BARSUA (BSUA) &rarr; BCME</td>" in page and "BARSUA (BSUA) &rarr; IISD</td>" in page
-    # The list by commodity and source shows the plant and its siding in place of the source.
-    assert "ISP &rarr; BCME</td>" in page and "ISP &rarr; IISD</td>" in page
-    assert page.count("&rarr;") == 4
+    # The list by day shows the source, the plant and its siding.
+    assert "BARSUA (BSUA) &rarr; ISP (BCME)</td>" in page and "BARSUA (BSUA) &rarr; ISP (IISD)</td>" in page
 
 
 def test_saved_rake_stays_in_view_under_the_not_entered_filter(client):
@@ -338,3 +360,65 @@ def test_pdf_report(client):
     send(client, rake("R1"), rake("ST", ldng="", units=""))
     reply = client.get("/raw_materials/report.pdf")
     assert reply.status_code == 200 and reply.data.startswith(b"%PDF")
+
+
+# ------------------ RECEIVED RAKES BY SUB-COMMODITY ------------------
+
+def add_received(**fields):
+    values = {"sr_no": "1", "received_time": rakes_app.datetime(2026, 12, 3, 9, 0),
+              "dispatched_time": rakes_app.datetime(2026, 12, 1, 10, 0), "transit_time_hrs": 47.0,
+              "sttn_from": "BSUA", "sttn_to": "RSP", "sttn_to_code": "HSPG", "cmdt": "IOST", "commodity": "IRON ORE",
+              "rake_type": "BOXN", "totl_unts": 58, **fields}
+    session = rakes_app.SessionDB()
+    session.add(rakes_app.Rake(**values))
+    session.commit()
+    session.close()
+
+
+@pytest.fixture
+def received_client(client):
+    """A trip in the In-Bound list with its sub-commodity, received two days later, and two other received
+    rakes: one of no trip in the lists, and a pellet rake, which the page leaves out."""
+    send(client, rake(ldng="30-11-2026 20:00", dept="01-12-2026 10:00"))
+    assert save(client, ["Lump", "Fines"], ["30", "28"], ldng="30-11-2026 20:00").status_code == 303
+    add_received()
+    add_received(sttn_from="DMTO", received_time=rakes_app.datetime(2026, 12, 2, 9, 0))
+    add_received(commodity="PELLET", cmdt="PIOR", sttn_from="ZZZZ")
+    return client
+
+
+def by_sub_commodity(**args):
+    return rakes_app.received_sub_commodity_data(**{"start_text": "2026-12-01", "end_text": "2026-12-04", **args})
+
+
+def test_received_rake_gets_the_sub_commodity_entered_on_the_way(received_client):
+    data = by_sub_commodity()
+    assert [(r.day, r.source_code, r.rake_id, r.parts, r.reason) for r in data["rakes"]] == [
+        ("02-12-2026", "DMTO", None, [], "Not found in In-Bound lists"),
+        ("03-12-2026", "BSUA", "R1", [("Lump", 30), ("Fines", 28)], "Not entered")]
+    assert data["entered"] == 1
+    assert [(b["day"], [(line["name"], line["rakes"]) for line in b["lines"]]) for b in data["totals"]] == [
+        ("02-12-2026", [("Not entered", 1)]), ("03-12-2026", [("Fines", 28 / 58), ("Lump", 30 / 58)])]
+    assert by_sub_commodity(plant="BSP")["rakes"] == [] and len(by_sub_commodity(plant="RSP")["rakes"]) == 2
+    assert by_sub_commodity(start_text="2026-12-03", end_text="2026-12-03")["entered"] == 1
+
+
+@pytest.mark.parametrize("start, end, error", [("2026-12-04", "2026-12-01", "after"), ("2026-12-01", "", "both"),
+                                               ("2026-01-01", "2026-12-01", "at most")])
+def test_received_dates_that_cant_be_used_show_the_last_7_days(client, start, end, error):
+    data = by_sub_commodity(start_text=start, end_text=end)
+    assert error in data["error"] and (data["end"] - data["start"]).days == 6
+
+
+def test_received_page_and_downloads(received_client):
+    page = received_client.get("/received_sub_commodities?start=2026-12-01&end=2026-12-04").get_data(as_text=True)
+    assert "Daily Totals by Sub-commodity" in page and "Lump 30 + Fines 28" in page and ">R1<" in page
+    assert "Not found in In-Bound lists" in page and "PELLET" not in page and "ZZZZ" not in page
+    assert page.count('class="rs-day"') == 2
+    excel = received_client.get("/received_sub_commodities/report.xlsx?plant=RSP&start=2026-12-01&end=2026-12-04")
+    assert excel.status_code == 200 and "received_by_sub_commodity_RSP_20261201_20261204.xlsx" in excel.headers["Content-Disposition"]
+    workbook = __import__("openpyxl").load_workbook(__import__("io").BytesIO(excel.data))
+    assert workbook.sheetnames == ["Daily totals", "Received rakes"]
+    assert "Lump 30 + Fines 28" in [cell.value for cell in workbook["Received rakes"]["G"]]
+    pdf = received_client.get("/received_sub_commodities/report.pdf?start=2026-12-01&end=2026-12-04")
+    assert pdf.status_code == 200 and pdf.data.startswith(b"%PDF")

@@ -1,0 +1,126 @@
+{% extends "base.html" %}
+
+{# A received rake's sub-commodity, or why it has none. #}
+{% macro sub_commodity(rake) %}
+{% if not rake.parts %}<span class="rs-missing">{{ rake.reason }}</span>
+{% elif rake.parts|length == 1 %}{{ rake.parts[0][0] }}
+{% else %}{% for name, count in rake.parts %}{% if not loop.first %} + {% endif %}{{ name }} {{ count }}{% endfor %}{% endif %}
+{% endmacro %}
+
+{% block content %}
+{% set days = {'start': start.isoformat(), 'end': end.isoformat()} %}
+<style>
+    .rs-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    .rs-table th, .rs-table td { padding: 6px 8px; text-align: left; vertical-align: top; border-bottom: 1px solid #e4e7eb; }
+    .rs-table thead th { background: #1f3a5f; color: white; position: sticky; top: 0; z-index: 2; }
+    .rs-table .num { text-align: right; white-space: nowrap; }
+    .rs-table tr.rs-day th { background: #1f3a5f; color: white; font-size: 15px; }
+    .rs-table tr.rs-group th { background: #e8eef5; color: #1f3a5f; padding-left: 20px; }
+    .rs-table th.rs-side { background: #e8eef5; color: #1f3a5f; }
+    .rs-table tr.rs-total td { background: #f5f8fb; font-weight: bold; }
+    .rs-missing { color: #b54708; font-weight: bold; }
+    .rs-filters { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; margin-top: 12px; }
+    .rs-filters label { display: flex; flex-direction: column; font-size: 13px; color: #52606d; gap: 2px; }
+    .rs-downloads { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 12px; }
+    .rs-downloads a { text-decoration: none; text-align: center; }
+    .rs-note { margin: 0 0 12px; color: #52606d; font-size: 13px; }
+    .rs-error { color: #b42318; font-weight: bold; }
+    @media (max-width: 700px) { .rs-scroll { overflow-x: auto; } }
+</style>
+
+<div class="card">
+    <h2 style="margin-top: 0;">Received Rakes by Sub-commodity</h2>
+    <p style="margin-bottom: 0;">Ore and coal rakes received at the plants, with the sub-commodity entered for them on
+        <a href="{{ url_for('raw_material_status') }}">Raw Material Status</a> while they were on the way.</p>
+    <div class="unit-buttons">
+        <a class="unit-btn {% if not plant %}active{% endif %}" href="{{ url_for('received_sub_commodities', **days) }}">All plants</a>
+        {% for name in plants %}
+        <a class="unit-btn {% if plant == name %}active{% endif %}" href="{{ url_for('received_sub_commodities', plant=name, **days) }}">{{ name }}</a>
+        {% endfor %}
+    </div>
+    <form class="rs-filters" method="get" action="{{ url_for('received_sub_commodities') }}">
+        {% if plant %}<input type="hidden" name="plant" value="{{ plant }}">{% endif %}
+        <label>From <input type="date" name="start" value="{{ start.isoformat() }}" required></label>
+        <label>To <input type="date" name="end" value="{{ end.isoformat() }}" required></label>
+        <button type="submit">Show</button>
+    </form>
+    {% if error %}<p class="rs-error" role="alert">{{ error }} Showing the last 7 days.</p>{% endif %}
+    <div class="rs-downloads">
+        <a class="btn-primary" href="{{ url_for('received_sub_commodity_excel', plant=plant or None, **days) }}">Download Excel</a>
+        <a class="btn-primary" href="{{ url_for('received_sub_commodity_pdf', plant=plant or None, **days) }}">Download PDF</a>
+        <span class="rs-note" style="margin: 0;">{{ rakes|length }} rakes received {{ start.strftime('%d-%m-%Y') }} to {{ end.strftime('%d-%m-%Y') }}; {{ entered }} with sub-commodity.</span>
+    </div>
+</div>
+
+{% if rakes %}
+<div class="card">
+    <h3 style="margin-top: 0;">Daily Totals by Sub-commodity</h3>
+    <p class="rs-note">Rakes are counted by wagon share: 24 wagons of a 58-wagon rake is 24/58 = 0.41 rake. Tonnage is wagons × {{ tonnes_per_wagon }} T.</p>
+    <div class="rs-scroll">
+    <table class="rs-table">
+        <thead>
+            <tr><th>Day</th><th>Commodity</th><th>Sub-commodity</th><th class="num">Rakes</th><th class="num">Wagons</th><th class="num">Tonnage (T)</th></tr>
+        </thead>
+        <tbody>
+            {% for block in totals %}
+            {% for line in block.lines %}
+            <tr>
+                {% if loop.first %}
+                {% if block.section_rows %}<th class="rs-side" rowspan="{{ block.section_rows }}"><a href="#day-{{ block.day }}">{{ block.day }} &darr;</a></th>{% endif %}
+                <th class="rs-side" rowspan="{{ block.lines|length + 1 }}">{{ block.section }}</th>
+                {% endif %}
+                <td{% if line.name == 'Not entered' %} class="rs-missing"{% endif %}>{{ line.name }}</td>
+                <td class="num">{{ '%.2f'|format(line.rakes) }}</td>
+                <td class="num">{{ line.wagons }}</td>
+                <td class="num">{{ line.tonnes }}</td>
+            </tr>
+            {% endfor %}
+            <tr class="rs-total">
+                <td>Total</td>
+                <td class="num">{{ block.rakes }}</td>
+                <td class="num">{{ block.wagons }}</td>
+                <td class="num">{{ block.tonnes }}</td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    </div>
+</div>
+
+<div class="card">
+    <h3 style="margin-top: 0;">Received Rakes</h3>
+    <p class="rs-note">Each received rake is matched to its trip in the In-Bound lists by source, plant and departure time, which gives its Rake ID and sub-commodity.</p>
+    <div class="rs-scroll">
+    <table class="rs-table">
+        <thead>
+            <tr><th>Received</th><th>Dispatched</th><th>Plant</th><th>Source</th><th>Sub-commodity</th><th class="num">Wagons</th><th class="num">Transit (hrs)</th><th>Rake ID</th></tr>
+        </thead>
+        <tbody>
+            {% for rake in rakes %}
+            {# loop.changed keeps one value per loop, so the two headings compare with the previous rake. #}
+            {% set before = loop.previtem %}
+            {% if loop.first or before.day != rake.day %}
+            <tr class="rs-day" id="day-{{ rake.day }}"><th colspan="8">Received {{ rake.day }}</th></tr>
+            {% endif %}
+            {% if loop.first or before.day != rake.day or before.section != rake.section %}
+            <tr class="rs-group"><th colspan="8">{{ rake.day }} · {{ rake.section }}</th></tr>
+            {% endif %}
+            <tr>
+                <td>{{ rake.received.strftime('%d-%m-%Y %H:%M') }}</td>
+                <td>{{ rake.dispatched.strftime('%d-%m-%Y %H:%M') if rake.dispatched else '—' }}</td>
+                <td>{{ rake.plant }}{% if rake.station %} ({{ rake.station }}){% endif %}</td>
+                <td>{{ rake.source }}</td>
+                <td>{{ sub_commodity(rake) }}</td>
+                <td class="num">{{ rake.wagons if rake.wagons is not none else '—' }}</td>
+                <td class="num">{{ rake.transit_hrs if rake.transit_hrs is not none else '—' }}</td>
+                <td>{{ rake.rake_id or '—' }}</td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    </div>
+</div>
+{% else %}
+<div class="card">No ore or coal rakes received {% if plant %}at {{ plant }} {% endif %}in these days.</div>
+{% endif %}
+{% endblock %}

@@ -137,3 +137,50 @@ def test_hours_since_loading():
     assert rules.hours_since("", now) is None
     assert rules.hours_since("No date", now) is None
     assert rules.hours_since("31-02-2026 10:00", now) is None
+
+
+# ------------------ RECEIVED RAKES BY SUB-COMMODITY ------------------
+
+DEP = rules.datetime(2026, 12, 1, 10, 0)
+
+
+def trip(key, source="BSUA", plant="RSP", station="HSPG", cmdt="IOST", wagons=58, departure=DEP):
+    return key, source, plant, station, cmdt, wagons, departure
+
+
+def received(rake_id, source="BSUA", plant="RSP", station="HSPG", cmdt="IOST", wagons=58, departure=DEP):
+    return rake_id, source, plant, station, cmdt, wagons, departure
+
+
+def test_received_rake_links_to_the_trip_that_left_with_it():
+    links = rules.link_received(
+        [received(1), received(2, source="DMTO"), received(3, departure=DEP.replace(minute=1)), received(4, departure=None)],
+        [trip("T1"), trip("T-OTHER-PLANT", plant="BSP")])
+    assert links == {1: "T1", 2: rules.NOT_LINKED, 3: rules.NOT_LINKED, 4: rules.NOT_LINKED}
+
+
+@pytest.mark.parametrize("field, value", [("station", "NHSB"), ("cmdt", "IOFN"), ("wagons", 40)])
+def test_station_commodity_or_wagons_pick_between_trips(field, value):
+    other = trip("T2", **{field: value})
+    assert rules.link_received([received(1)], [trip("T1"), other]) == {1: "T1"}
+    # A received rake's station isn't always known: then it doesn't narrow.
+    assert rules.link_received([received(1, station=None)], [trip("T1"), trip("T2", station="NHSB")]) == {1: rules.UNCLEAR}
+
+
+def test_two_rakes_that_fit_one_trip_are_unclear():
+    assert rules.link_received([received(1), received(2)], [trip("T1")]) == {1: rules.UNCLEAR, 2: rules.UNCLEAR}
+    assert rules.link_received([received(1)], [trip("T1"), trip("T2")]) == {1: rules.UNCLEAR}
+
+
+def test_received_summary_by_day_and_commodity():
+    rakes = [Rake(day="01-12-2026", section="Iron Ore", parts=[("Lump", 29), ("Fines", 29)], wagons=58),
+             Rake(day="01-12-2026", section="Coal", parts=[], wagons=58),
+             Rake(day="01-12-2026", section="Coal", parts=[("PCC", 58)], wagons=58),
+             Rake(day="02-12-2026", section="Iron Ore", parts=[("Lump", 58)], wagons=58)]
+    blocks = rules.received_summary(rakes)
+    assert [(b["day"], b["section"], b["rakes"], b["wagons"]) for b in blocks] == [
+        ("01-12-2026", "Coal", 2, 116), ("01-12-2026", "Iron Ore", 1, 58), ("02-12-2026", "Iron Ore", 1, 58)]
+    assert [(line["name"], line["rakes"]) for line in blocks[0]["lines"]] == [("PCC", 1), ("Not entered", 1)]
+    assert [(line["name"], line["rakes"], line["tonnes"]) for line in blocks[1]["lines"]] == [
+        ("Fines", 0.5, 2030), ("Lump", 0.5, 2030)]
+    assert [b["section_rows"] for b in blocks] == [3 + 3, 0, 2]

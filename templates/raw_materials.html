@@ -26,9 +26,9 @@
     .rm-table thead th { background: #1f3a5f; color: white; }
     .rm-table .num { text-align: right; }
     .rm-table tr.rm-group th { background: #e8eef5; color: #1f3a5f; font-size: 14px; border-top: 2px solid #1f3a5f; }
-    /* The list by commodity and source: a commodity heads its sources. */
-    .rm-table tr.rm-commodity th { background: #1f3a5f; color: white; font-size: 15px; }
-    .rm-table tr.rm-source th { background: #e8eef5; color: #1f3a5f; font-size: 13px; border-top: 1px solid #9fb3c8; padding-left: 20px; }
+    /* The list by day: a day of loading heads its commodities. */
+    .rm-table tr.rm-day th { background: #1f3a5f; color: white; font-size: 15px; }
+    .rm-table tr.rm-day-commodity th { background: #e8eef5; color: #1f3a5f; font-size: 13px; border-top: 1px solid #9fb3c8; padding-left: 20px; }
     .rm-table tr.rm-total td { background: #f5f8fb; font-weight: bold; }
     .rm-table tr.rm-stabled td { background: #fef3f2; }
     .rm-missing { color: #b54708; font-weight: bold; }
@@ -52,6 +52,7 @@
     .rm-tt-avg { font-weight: 700; color: var(--tt); font-size: 13px; margin-bottom: 2px; }
     .rm-tt-count { display: inline-block; background: var(--tt); color: white; border-radius: 50%; width: 22px; height: 22px; line-height: 22px; font-weight: bold; font-size: 10px; }
     .rm-tt-none { color: #999; font-size: 13px; }
+    .rm-pct { color: #52606d; font-size: 11px; white-space: nowrap; }
     .rm-downloads { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 12px; }
     .rm-downloads a { text-decoration: none; text-align: center; }
     .rm-downloads span { color: #52606d; font-size: 13px; }
@@ -147,7 +148,7 @@
     <h3 style="margin-top: 0;">Rakes</h3>
     <table class="rm-table rm-rakes">
         <thead>
-            <tr><th>Loaded</th><th>Source</th><th>Sub-commodity</th><th class="num">Wagons</th><th>Now at</th><th class="rm-tt-head">Transit Time (hrs <span class="rm-tt-key">Rakes Count</span>)<br><span>Best month · Last 30 days</span></th><th class="num">Time lapsed (hrs)</th><th class="num">Km left</th><th>Status</th><th>Rake ID</th></tr>
+            <tr><th>Loaded</th><th>Source</th><th>Sub-commodity</th><th class="num">Wagons</th><th>Now at</th><th class="rm-tt-head">Transit Time (hrs <span class="rm-tt-key">Rakes Count</span>)<br><span>Best month · Last 30 days</span></th><th class="num">Time lapsed (hrs)</th><th class="num">Km left (% left)</th><th>Status</th><th>Rake ID</th></tr>
         </thead>
         <tbody>
             {% for rake in rakes %}
@@ -167,20 +168,20 @@
 </div>
 <div class="card">
     <h3 style="margin-top: 0;">Rakes by Commodity and Source</h3>
-    <p style="margin: 0 0 12px; color: #52606d; font-size: 13px;">The rakes above, for sub-commodity entry: Coal, Imported Coal, then Iron Ore, each by source of loading, oldest loading first.</p>
+    <p style="margin: 0 0 12px; color: #52606d; font-size: 13px;">The rakes above, for sub-commodity entry: day by day of loading, oldest first; each day's Coal, Imported Coal, then Iron Ore, by source station code.</p>
     <table class="rm-table rm-rakes">
         <thead>
-            <tr><th>Loaded</th><th>Plant</th><th>Sub-commodity</th><th class="num">Wagons</th><th>Now at</th><th class="rm-tt-head">Transit Time (hrs <span class="rm-tt-key">Rakes Count</span>)<br><span>Best month · Last 30 days</span></th><th class="num">Time lapsed (hrs)</th><th class="num">Km left</th><th>Status</th><th>Rake ID</th></tr>
+            <tr><th>Loaded</th><th>Source &rarr; Plant</th><th>Sub-commodity</th><th class="num">Wagons</th><th>Now at</th><th class="rm-tt-head">Transit Time (hrs <span class="rm-tt-key">Rakes Count</span>)<br><span>Best month · Last 30 days</span></th><th class="num">Time lapsed (hrs)</th><th class="num">Km left (% left)</th><th>Status</th><th>Rake ID</th></tr>
         </thead>
         <tbody>
-            {% for rake in by_source %}
+            {% for rake in by_date %}
             {# loop.changed keeps one value per loop, so the two headings compare with the previous rake. #}
             {% set before = loop.previtem %}
-            {% if loop.first or before.section != rake.section %}
-            <tr class="rm-group rm-commodity"><th colspan="10">{{ rake.section }}</th></tr>
+            {% if loop.first or before.loaded_day != rake.loaded_day %}
+            <tr class="rm-group rm-day"><th colspan="10">Loaded {{ rake.loaded_day }}</th></tr>
             {% endif %}
-            {% if loop.first or before.section != rake.section or before.source != rake.source %}
-            <tr class="rm-group rm-source"><th colspan="10">{{ rake.section }} · {{ rake.source }}</th></tr>
+            {% if loop.first or before.loaded_day != rake.loaded_day or before.section != rake.section %}
+            <tr class="rm-group rm-day-commodity"><th colspan="10">{{ rake.loaded_day }} · {{ rake.section }}</th></tr>
             {% endif %}
             {{ rake_rows(rake, 'src', failed, plant, missing) }}
             {% endfor %}
@@ -207,14 +208,14 @@
 {% endif %}
 {% endblock %}
 
-{# A rake's row and its sub-commodity form. table is '' for the rake list, 'src' for the list by commodity
-   and source, whose rows show the plant in place of the source and whose ids start with "src-". #}
+{# A rake's row and its sub-commodity form. table is '' for the rake list, 'src' for the list by day,
+   commodity and source, whose rows show the source and plant and whose ids start with "src-". #}
 {% macro rake_rows(rake, table, failed, plant, missing) %}
             {% set row_id = ('src-' if table else '') ~ rake.anchor %}
             <tr class="rm-rake{% if rake.stabled %} rm-stabled{% endif %}" id="{{ row_id }}">
                 <td data-label="Loaded">{{ rake.loaded }}</td>
                 {% if table %}
-                <td data-label="Plant">{{ rake.plant }}{% if rake.siding %} &rarr; {{ rake.siding }}{% endif %}</td>
+                <td data-label="Source &rarr; Plant">{{ rake.source }} &rarr; {{ rake.plant }}{% if rake.siding %} ({{ rake.siding }}){% endif %}</td>
                 {% else %}
                 <td data-label="Source">{{ rake.source }}{% if rake.siding %} &rarr; {{ rake.siding }}{% endif %}</td>
                 {% endif %}
@@ -231,7 +232,7 @@
                     {{ transit_cell(rake.transit.current, 'current', 'Average transit time in the last 30 days from this source') }}
                 </span></td>
                 <td data-label="Time lapsed" class="num"{% if rake.lapsed_hrs is not none %} title="{{ (rake.lapsed_hrs // 24)|int }} d {{ (rake.lapsed_hrs % 24)|round|int }} h since loading"{% endif %}>{{ rake.lapsed_hrs if rake.lapsed_hrs is not none else '—' }}</td>
-                <td data-label="Km left" class="num">{{ rake.distance_km|round|int if rake.distance_km is not none else '—' }}</td>
+                <td data-label="Km left" class="num">{{ rake.distance_km|round|int if rake.distance_km is not none else '—' }}{% if rake.left_pct is not none %} <span class="rm-pct">({{ rake.left_pct }}%)</span>{% endif %}</td>
                 <td data-label="Status">{{ rake.stts_code or '' }}{% if rake.stabled %} <span class="rm-warn">(stabled)</span>{% endif %}</td>
                 <td data-label="Rake ID">{{ rake.rake_id or '—' }}</td>
             </tr>

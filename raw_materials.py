@@ -192,3 +192,71 @@ def hours_since(ldng_time, now):
     """Hours from an LDNG TIME to now, or None if it can't be read."""
     loaded = loading_time(ldng_time)
     return None if loaded is None else round((now - loaded).total_seconds() / 3600, 1)
+
+
+# ------------------ RECEIVED RAKES BY SUB-COMMODITY ------------------
+
+NOT_LINKED = "Not in In-Bound lists"
+UNCLEAR = "Unclear"
+
+
+def link_received(received, trips):
+    """Find the In-Bound trip of each received rake. Received rakes carry no Rake ID, so a trip is the one
+    that left the same source for the same plant at the same minute. received and trips are tuples of
+    (id or trip key, source, plant, station, commodity code, wagons, departure); a received rake's station
+    may be None (not kept before), a trip's wagons None (unreadable). When several trips fit, those of
+    another arrival station, commodity code or wagon count are dropped. Returns {received id: trip key,
+    NOT_LINKED or UNCLEAR}: UNCLEAR when more than one trip still fits, or another received rake fits the
+    same trip, as two rakes from one source at one minute can't be told apart."""
+    by_departure = {}
+    for trip in trips:
+        key, source, plant, _, _, _, departure = trip
+        if departure is not None:
+            by_departure.setdefault((source, plant, departure), []).append(trip)
+
+    candidates = {}
+    for rake_id, source, plant, station, cmdt, wagons, departure in received:
+        found = by_departure.get((source, plant, departure), []) if departure is not None else []
+        for position, value in ((3, station), (4, cmdt), (5, wagons)):
+            if len(found) > 1 and value is not None:
+                narrowed = [trip for trip in found if trip[position] in (value, None)]
+                found = narrowed or found
+        candidates[rake_id] = [trip[0] for trip in found]
+
+    claims = {}
+    for keys in candidates.values():
+        if len(keys) == 1:
+            claims[keys[0]] = claims.get(keys[0], 0) + 1
+    return {rake_id: NOT_LINKED if not keys else keys[0] if len(keys) == 1 and claims[keys[0]] == 1 else UNCLEAR
+            for rake_id, keys in candidates.items()}
+
+
+def received_summary(rakes):
+    """Rakes, wagons and tonnes of each sub-commodity, day by day and then by section, of rakes with .day,
+    .section, .parts and .wagons, in the order given for days. A rake counts under each sub-commodity as its
+    share of the wagons, as in summary(); one without parts counts under NOT_ENTERED. section_rows on a day's
+    first block is how many table rows the day takes."""
+    blocks = []
+    days = list(dict.fromkeys(rake.day for rake in rakes))
+    for day in days:
+        first = len(blocks)
+        for section in SUMMARY_SECTIONS:
+            group = [rake for rake in rakes if rake.day == day and rake.section == section]
+            if not group:
+                continue
+            lines, total = {}, 0
+            for rake in group:
+                entered = sum(count for _, count in rake.parts)
+                total += entered if rake.parts else rake.wagons or 0
+                for name, count in rake.parts or [(NOT_ENTERED, rake.wagons or 0)]:
+                    line = lines.setdefault(name.casefold(), {"name": name, "rakes": 0, "wagons": 0})
+                    line["rakes"] += count / entered if rake.parts else 1
+                    line["wagons"] += count
+            ordered = sorted(lines.values(), key=_line_order)
+            for line in ordered:
+                line["tonnes"] = line["wagons"] * TONNES_PER_WAGON
+            blocks.append({"day": day, "section": section, "rakes": len(group), "wagons": total,
+                           "tonnes": total * TONNES_PER_WAGON, "lines": ordered, "section_rows": 0})
+        if len(blocks) > first:
+            blocks[first]["section_rows"] = sum(len(block["lines"]) + 1 for block in blocks[first:])
+    return blocks
