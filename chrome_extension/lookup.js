@@ -10,12 +10,13 @@ const MAX_ERRORS = 3; // Stop after this many failures in a row
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-// Reads an RBS result page. Returns { km } with km empty when RBS doesn't know the
-// station, or null when the page can't be understood.
+// Reads an RBS result page. Returns { km, path } with km empty when RBS doesn't know the
+// station, or null when the page can't be understood. path is RBS's route, [{ code, km }, ...]
+// with the cumulative km at each station, for the route map.
 function parseDistance(html, to) {
   const doc = new DOMParser().parseFromString(html, "text/html");
   if (/Invalid Station Code/i.test(doc.body.textContent)) {
-    return { km: null };
+    return { km: null, path: null };
   }
 
   // Match the heading cell exactly: the page's outer layout table also contains this text.
@@ -40,7 +41,17 @@ function parseDistance(html, to) {
     const km = Number(distanceText);
     // The last stop must be the destination itself, not a station listing it as a siding.
     const station = [...last.cells].slice(0, column).map((cell) => cell.textContent).join(" ").trim();
-    return distanceText && Number.isFinite(km) && new RegExp(`^${to}\\b`).test(station) ? { km } : null;
+    if (!(distanceText && Number.isFinite(km) && new RegExp(`^${to}\\b`).test(station))) return null;
+
+    // Each station's code is the first word before its km ("DZK Sidings: [HDCB, HDCG]" is DZK).
+    const path = [];
+    for (const row of rows.filter((row) => row.cells.length > column)) {
+      const before = [...row.cells].slice(0, column).map((cell) => cell.textContent).join(" ");
+      const code = before.trim().split(/\s+/)[0].toUpperCase();
+      const text = row.cells[column].textContent.trim();
+      if (/^[A-Z0-9]+$/.test(code) && text && Number.isFinite(Number(text))) path.push({ code, km: Number(text) });
+    }
+    return { km, path: path.length >= 2 ? path : null };
   }
   return null;
 }
@@ -62,7 +73,7 @@ async function lookUp({ from, to }) {
 
   const result = parseDistance(await response.text(), to);
   if (!result) throw new Error(`Couldn't read the result for ${from} to ${to}`);
-  return { from, to, km: result.km };
+  return { from, to, km: result.km, path: result.path };
 }
 
 // Reads a FOIS Station Help result. Its heading reads "BKSC (BOKARO STEEL CITY (IN - T) (OUT - T))".

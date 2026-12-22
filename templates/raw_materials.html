@@ -212,7 +212,7 @@
         <button type="button" class="rm-map-close" aria-label="Close map">&#x2715;</button>
     </div>
     <p id="rm-map-legend" class="rm-map-legend" hidden><span class="rm-key rm-key-done"></span> Covered <b id="rm-km-done"></b>
-        <span class="rm-key rm-key-left"></span> Left <b id="rm-km-left"></b></p>
+        <span class="rm-key rm-key-left"></span> Left <b id="rm-km-left"></b> <small id="rm-km-source"></small></p>
     <p id="rm-map-status" role="status"></p>
     <ul id="rm-map-notes" class="rm-map-notes"></ul>
     <div id="rm-map" class="rm-map"></div>
@@ -302,6 +302,10 @@
             L.circleMarker(station.pos, {radius: 6, color: "#1f3a5f", fillColor: "white", fillOpacity: 1, weight: 2})
                 .bindTooltip(textTip((key === "source" ? "From " : "To ") + station.label)).addTo(routeLayers);
         }
+        for (const stop of data.stops) {  // RBS's stations on the way, with RBS's km from the source
+            L.circleMarker(stop.pos, {radius: 3, color: "#334155", fillColor: "white", fillOpacity: 1, weight: 1})
+                .bindTooltip(textTip(`${stop.label} \u00b7 ${stop.km} km`)).addTo(routeLayers);
+        }
         if (data.rake_pos) {
             points.push(data.rake_pos);
             const left = data.km_left === null ? "" : ` \u00b7 ${data.km_left} km left`;
@@ -315,12 +319,14 @@
 
         const legend = document.getElementById("rm-map-legend");
         legend.hidden = data.split === null;
-        document.getElementById("rm-km-done").textContent = data.stations.source.pos ? kmText(data.km_done)
+        document.getElementById("rm-km-done").textContent = data.rbs || data.stations.source.pos ? kmText(data.km_done)
             : "not known (source not on the map)";
         document.getElementById("rm-km-left").textContent = kmText(data.km_left);
+        document.getElementById("rm-km-source").textContent = data.rbs ? "(RBS distance and route)" : "(map distance)";
         const status = [];
-        if (data.route_km !== null && data.stations.source.pos && data.line.length > 1) status.push(`Route ${data.route_km} km`);
-        if (data.rbs_km_left !== null) status.push(`RBS: ${data.rbs_km_left} km left`);
+        if (data.rbs) status.push(`Route ${data.route_km} km by RBS: ${data.stations.source.label} \u2192 ${data.stations.current.label} \u2192 ${data.stations.destination.label}`);
+        else if (data.route_km !== null && data.stations.source.pos && data.line.length > 1) status.push(`Route ${data.route_km} km on the map`);
+        if (!data.rbs && data.rbs_km_left !== null) status.push(`RBS: ${data.rbs_km_left} km left`);
         mapStatus.textContent = points.length ? status.join(" \u00b7 ") : "None of this rake's stations could be placed on the map.";
         const notes = data.notes.slice();
         if (data.missing.length) notes.push("Not found on the map: " + data.missing.join(", "));

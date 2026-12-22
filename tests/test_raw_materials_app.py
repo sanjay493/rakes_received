@@ -118,7 +118,7 @@ def test_km_left_shows_the_share_of_the_route_left(client):
 
 def test_inbound_send_asks_for_the_source_distance_of_raw_material_rakes(client):
     result = send(client, rake(), rake("PELLET", cmdt="PIOR", src="ZZZZ"))
-    assert result["missing_distances"] == [{"from": "BSUA", "to": "HSPG"}, {"from": "DMTO", "to": "HSPG"}]
+    assert {"from": "BSUA", "to": "HSPG"} in result["missing_distances"] and {"from": "ZZZZ", "to": "HSPG"} not in result["missing_distances"]
 
 
 def test_row_shows_the_listed_values(client):
@@ -566,7 +566,8 @@ def test_route_runs_through_where_the_rake_is_now(client, monkeypatch):
     assert data["line"] == [[22.0, 84.0], [22.5, 84.25], [22.0, 84.5], [22.0, 85.0]] and data["split"] == 2
     north = rakes_app.rail_routes.line_km([(22.0, 84.0), (22.5, 84.25), (22.0, 84.5)])
     assert data["km_done"] == pytest.approx(north, abs=0.1) and data["km_left"] == pytest.approx(51.6, abs=1)
-    assert data["rake_pos"] == [22.0, 84.5] and data["notes"] == [] and len(asked) == 2
+    assert data["rake_pos"] == [22.0, 84.5] and len(asked) == 2
+    assert data["notes"] == ["RBS route not looked up yet \u2014 showing the map's track route."]
 
 
 def test_route_goes_direct_when_a_part_through_the_current_station_is_not_found(client, monkeypatch):
@@ -579,3 +580,114 @@ def test_route_goes_direct_when_a_part_through_the_current_station_is_not_found(
     data = route_of_first(client).get_json()
     assert data["line"] == [[22.0, 84.0], [22.0, 85.0]] and data["approximate"] is False
     assert data["split"] == 0 and data["km_left"] == pytest.approx(103.2, abs=1)
+
+
+# ------------------ RBS route ------------------
+
+def save_rbs(start, end, path):
+    """An RBS lookup as the extension saves it: path is [(station, cumulative km), ...]."""
+    reply = rakes_app.app.test_client().post("/api/distances", headers=AUTH, json={"distances": [
+        {"from": start, "to": end, "km": path[-1][1], "path": [{"code": c, "km": km} for c, km in path]}]})
+    assert reply.status_code == 200
+
+
+def test_inbound_send_asks_for_source_to_current_station_of_raw_material_rakes(client):
+    result = send(client, rake())
+    assert result["missing_distances"] == [{"from": "BSUA", "to": "DMTO"}, {"from": "BSUA", "to": "HSPG"},
+                                           {"from": "DMTO", "to": "HSPG"}]
+
+
+def test_distances_saved_before_routes_were_kept_are_asked_again_for_raw_material_rakes(client):
+    session = rakes_app.SessionDB()
+    for start, end in (("BSUA", "DMTO"), ("DMTO", "HSPG"), ("BSUA", "HSPG"), ("KKKK", "HSPG")):
+        session.add(rakes_app.RailDistance(from_code=start, to_code=end, km=50, fetched_at=rakes_app.datetime(2026, 11, 1)))
+    session.commit()
+    session.close()
+    result = send(client, rake(), rake("FIN", cmdt="FINISHED", at="KKKK"))  # Not a raw material rake
+    assert result["missing_distances"] == [{"from": "BSUA", "to": "DMTO"}, {"from": "DMTO", "to": "HSPG"}]
+
+
+def test_distance_import_keeps_the_rbs_route(client):
+    save_rbs("BSUA", "HSPG", [("BSUA", 0), ("XMID", 20.5), ("HSPG", 60.25)])
+    row = rakes_app.SessionDB().get(rakes_app.RailDistance, ("BSUA", "HSPG"))
+    assert row.km == 60.25 and rakes_app.json.loads(row.path) == [["BSUA", 0], ["XMID", 20.5], ["HSPG", 60.25]]
+
+
+def test_distance_import_drops_an_unreadable_route_but_keeps_the_km(client):
+    reply = client.post("/api/distances", headers=AUTH, json={"distances": [
+        {"from": "BSUA", "to": "HSPG", "km": 60, "path": [{"code": "BSUA"}, "x"]}]})
+    assert reply.get_json() == {"saved": 1}
+    row = rakes_app.SessionDB().get(rakes_app.RailDistance, ("BSUA", "HSPG"))
+    assert row.km == 60 and row.path is None
+
+
+RBS_PLACES = {"BSUA": (22.0, 84.0), "XMID": (22.3, 84.2), "DMTO": (22.0, 84.5), "HSPG": (22.0, 85.0)}
+
+
+def waypoint_fetch(asked):
+    """BRouter that runs straight through the points it is asked for."""
+    def fetch(url, data=None, timeout=10):
+        if "brouter" in url:
+            ends = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)["lonlats"][0].split("|")
+            asked.append(len(ends))
+            return {"features": [{"geometry": {"coordinates": [[float(n) for n in p.split(",")] for p in ends]}}]}
+        return fake_fetch(url, data=data, timeout=timeout)
+    return fetch
+
+
+def test_route_follows_rbs_and_uses_its_km(client, monkeypatch):
+    monkeypatch.setattr(rakes_app, "station_coords", RBS_PLACES)
+    asked = []
+    monkeypatch.setattr(rakes_app, "route_fetch", waypoint_fetch(asked))
+    save_rbs("BSUA", "DMTO", [("BSUA", 0), ("XMID", 21.3), ("NOWHERE", 30), ("DMTO", 41.7)])
+    save_rbs("DMTO", "HSPG", [("DMTO", 0), ("HSPG", 55.2)])
+    send(client, rake("R1"))
+    data = route_of_first(client).get_json()
+    assert data["rbs"] is True and data["approximate"] is False and data["notes"] == []
+    assert data["line"] == [[22.0, 84.0], [22.3, 84.2], [22.0, 84.5], [22.0, 85.0]] and data["split"] == 2
+    assert (data["km_done"], data["km_left"], data["route_km"]) == (41.7, 55.2, 96.9)
+    assert data["rake_pos"] == [22.0, 84.5] and asked == [3, 2]
+    assert {"label": "XMID", "pos": [22.3, 84.2], "km": 21.3} in data["stops"]
+
+
+def test_rbs_route_at_the_source_is_all_left(client, monkeypatch):
+    monkeypatch.setattr(rakes_app, "station_coords", RBS_PLACES)
+    monkeypatch.setattr(rakes_app, "route_fetch", waypoint_fetch([]))
+    save_rbs("BSUA", "HSPG", [("BSUA", 0), ("XMID", 21.3), ("HSPG", 80.0)])
+    send(client, rake("R1", at="BSUA"))
+    data = route_of_first(client).get_json()
+    assert data["rbs"] is True and data["split"] == 0 and (data["km_done"], data["km_left"]) == (0, 80.0)
+
+
+def test_rbs_route_at_the_destination_is_all_covered(client, monkeypatch):
+    monkeypatch.setattr(rakes_app, "station_coords", RBS_PLACES)
+    monkeypatch.setattr(rakes_app, "route_fetch", waypoint_fetch([]))
+    save_rbs("BSUA", "HSPG", [("BSUA", 0), ("XMID", 21.3), ("HSPG", 80.0)])
+    send(client, rake("R1", at="HSPG"))
+    data = route_of_first(client).get_json()
+    assert data["rbs"] is True and data["split"] == len(data["line"]) - 1 and (data["km_done"], data["km_left"]) == (80.0, 0)
+
+
+def test_rbs_route_drawn_station_to_station_when_the_track_is_not_found(client, monkeypatch):
+    monkeypatch.setattr(rakes_app, "station_coords", RBS_PLACES)
+
+    def fetch(url, data=None, timeout=10):
+        if "brouter" in url:
+            raise rakes_app.rail_routes.LookupFailed("down")
+        return fake_fetch(url, data=data, timeout=timeout)
+    monkeypatch.setattr(rakes_app, "route_fetch", fetch)
+    save_rbs("BSUA", "DMTO", [("BSUA", 0), ("XMID", 21.3), ("DMTO", 41.7)])
+    save_rbs("DMTO", "HSPG", [("DMTO", 0), ("HSPG", 55.2)])
+    send(client, rake("R1"))
+    data = route_of_first(client).get_json()
+    assert data["rbs"] is True and data["approximate"] is True
+    assert data["line"] == [[22.0, 84.0], [22.3, 84.2], [22.0, 84.5], [22.0, 85.0]] and data["split"] == 2
+    assert (data["km_done"], data["km_left"]) == (41.7, 55.2)
+
+
+def test_without_rbs_route_the_map_route_is_shown_with_a_note(client, monkeypatch):
+    monkeypatch.setattr(rakes_app, "route_fetch", fake_fetch)
+    send(client, rake("R1"))
+    data = route_of_first(client).get_json()
+    assert data["rbs"] is False and data["split"] == 1
+    assert "RBS route not looked up yet \u2014 showing the map's track route." in data["notes"]

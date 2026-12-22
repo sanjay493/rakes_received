@@ -192,9 +192,10 @@ def spelled_out(name):
     return " ".join(SHORT_FORMS.get(word, word) for word in name.upper().replace(".", " ").split())
 
 
-def find_route(start, end, fetch=fetch_json):
-    """The track from start to end as [(lat, lon), ...], or None when BRouter finds no route."""
-    lonlats = f"{start[1]:.6f},{start[0]:.6f}|{end[1]:.6f},{end[0]:.6f}"
+def find_route(start, end, fetch=fetch_json, via=()):
+    """The track from start to end, through the points in via on the way, as [(lat, lon), ...],
+    or None when BRouter finds no route."""
+    lonlats = "|".join(f"{lon:.6f},{lat:.6f}" for lat, lon in (start, *via, end))
     query = urllib.parse.urlencode({"lonlats": lonlats, "profile": "rail", "alternativeidx": 0,
                                     "format": "geojson"}, safe=",|")
     if _resting_now("brouter"):

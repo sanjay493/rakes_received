@@ -215,3 +215,13 @@ def test_brouter_not_rested_after_one_long_route_times_out():
 def test_parse_station_list_reads_code_lat_lon():
     text = "code,lat,lon,name\nBLS,21.500521,86.919582,BALASORE\nBAD,x,y,Broken\n,1,2,No code\nbwn,23.25,87.87,Barddhaman\n"
     assert rr.parse_station_list(text) == {"BLS": (21.500521, 86.919582), "BWN": (23.25, 87.87)}
+
+
+def test_find_route_passes_through_the_stops_given():
+    asked = []
+
+    def fake(url, data=None, timeout=10):
+        asked.append(urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)["lonlats"][0])
+        return GEOJSON
+    rr.find_route((20.0, 81.0), (21.0, 82.0), fetch=fake, via=[(20.5, 81.5)])
+    assert asked == ["81.000000,20.000000|81.500000,20.500000|82.000000,21.000000"]

@@ -225,6 +225,8 @@ class RailDistance(Base):
     to_code = Column(String, primary_key=True)
     km = Column(Float)
     fetched_at = Column(DateTime, nullable=False)
+    # RBS's route as JSON [[station, cumulative km], ...], or empty for lookups saved before routes were kept
+    path = Column(String)
 
 # FOIS heading (lower case, without spaces, dots or underscores) -> InboundRake column
 INBOUND_HEADINGS = {
@@ -437,6 +439,16 @@ def add_destination_station(db_engine):
 
 add_destination_station(engine)
 
+
+def add_rail_distance_path(db_engine):
+    """Give rail_distances its path column (RBS's route) if it was made before routes were kept."""
+    with db_engine.begin() as db:
+        if "path" not in [row[1] for row in db.exec_driver_sql("PRAGMA table_info(rail_distances)")]:
+            db.exec_driver_sql("ALTER TABLE rail_distances ADD COLUMN path VARCHAR")
+
+
+add_rail_distance_path(engine)
+
 # In-Bound report only. The Rakes Received dashboard counts just DESTINATION_PLANTS.
 PELLET_AGENTS = ["PMRN", "MOMG", "GFMK", "SSPL", "NKKH"]
 INBOUND_COLUMNS = [*PLANTS, *PELLET_AGENTS]
@@ -461,16 +473,31 @@ def station_code(value):
     code = (value or "").strip().upper() if isinstance(value, str) else ""
     return code if re.fullmatch(r"[A-Z0-9]{1,4}", code) else None
 
+def rbs_route_pairs(source, current, yard):
+    """The RBS lookups that make up a rake's route on the map: source to where it is now and on to its yard,
+    or source to yard when it is at either end."""
+    if current in (source, yard):
+        return [(source, yard)]
+    return [(source, current), (current, yard)]
+
 def missing_distance_pairs(rakes, session):
-    """(station, yard) pairs for rakes going to the plants or agents that have never been looked up: from
-    where each rake is now, and for Raw Material Status rakes also from their source, for the share left."""
-    known = set(session.query(RailDistance.from_code, RailDistance.to_code).all())
+    """Station pairs for rakes going to the plants or agents to look up on RBS: from where each rake is now
+    to its yard, and for Raw Material Status rakes also from their source to the yard (for the share left)
+    and to where the rake is now (for its route map). Pairs looked up before, never again, except a route
+    pair of a Raw Material Status rake saved before RBS's routes were kept."""
+    known = {(row.from_code, row.to_code): row for row in session.query(RailDistance).all()}
     pairs = set()
     for rake in rakes:
-        starts = [rake.crnt_locn, rake.sttn_from] if raw_material_section(rake) else [rake.crnt_locn]
-        for start in starts:
-            pair = (station_code(start), station_code(rake.sttn_to))
-            if all(pair) and pair[1] in INBOUND_DESTINATIONS and pair[0] != pair[1] and pair not in known:
+        source, current, yard = (station_code(v) for v in (rake.sttn_from, rake.crnt_locn, rake.sttn_to))
+        if yard not in INBOUND_DESTINATIONS:
+            continue
+        raw = raw_material_section(rake)
+        route = rbs_route_pairs(source, current, yard) if raw and source and current else []
+        for pair in {(current, yard), *([(source, yard)] if raw else []), *route}:
+            row = known.get(pair)
+            if not all(pair) or pair[0] == pair[1]:
+                continue
+            if row is None or (pair in route and row.km is not None and row.path is None):
                 pairs.add(pair)
     return sorted(pairs)
 
@@ -531,13 +558,13 @@ def station_position(session, code, fetch=None):
     session.commit()
     return found
 
-def cached_route(session, from_code, to_code, start, end, fetch=None):
-    """The track from start to end as [(lat, lon), ...], saved per pair of station codes, or None."""
+def cached_route(session, from_code, to_code, start, end, fetch=None, via=()):
+    """The track from start to end (through via) as [(lat, lon), ...], saved per pair of codes, or None."""
     row = session.get(RailRoute, (from_code, to_code))
     if row is not None and _still_fresh(row):
         return [tuple(point) for point in json.loads(row.line)] if row.line else None
     try:
-        line = rail_routes.find_route(start, end, fetch=fetch or rail_routes.fetch_json)
+        line = rail_routes.find_route(start, end, fetch=fetch or rail_routes.fetch_json, via=via)
     except rail_routes.LookupFailed:
         return None
     row = row or RailRoute(from_code=from_code, to_code=to_code)
@@ -1075,6 +1102,22 @@ def import_odr():
         return jsonify(error=f"Could not read the table: {e}"), 400
     return jsonify(received=len(rows), inserted=inserted, indents=indent_count)
 
+MAX_RBS_STOPS = 2000
+
+def rbs_path(value):
+    """RBS's route sent by the extension, [{"code", "km"}, ...], as [[code, km], ...]; None if it can't be read."""
+    if not isinstance(value, list) or not 2 <= len(value) <= MAX_RBS_STOPS:
+        return None
+    path = []
+    for stop in value:
+        code = str(stop.get("code") or "").strip().upper() if isinstance(stop, dict) else ""
+        code = code if re.fullmatch(r"[A-Z0-9]{1,8}", code) else None
+        km = stop.get("km") if isinstance(stop, dict) else None
+        if not code or isinstance(km, bool) or not isinstance(km, (int, float)) or not 0 <= km <= MAX_RAIL_KM:
+            return None
+        path.append([code, km])
+    return path
+
 @app.route("/api/distances", methods=["POST"])
 def import_distances():
     """Save distances the extension looked up: {"distances": [{"from", "to", "km"}, ...]}.
@@ -1100,7 +1143,9 @@ def import_distances():
                 isinstance(km, (int, float)) and not isinstance(km, bool) and 0 <= km <= MAX_RAIL_KM
             )
             if start and end and km_valid:
-                session.merge(RailDistance(from_code=start, to_code=end, km=km, fetched_at=fetched_at))
+                path = rbs_path(item.get("path"))
+                session.merge(RailDistance(from_code=start, to_code=end, km=km, fetched_at=fetched_at,
+                                           path=json.dumps(path) if path else None))
                 saved += 1
         session.commit()
     finally:
@@ -2014,14 +2059,80 @@ def route_station(session, code, missing):
         missing.append(code)
     return {"code": code, "label": station_label(code), "pos": list(pos) if pos else None}
 
-def rake_route(session, rake):
-    """What the route map shows for one rake of the Raw Material Status page."""
-    missing, notes = [], []
-    source = route_station(session, rake.sttn_from, missing)
-    current = route_station(session, rake.crnt_locn, missing)
-    destination = route_station(session, rake.sttn_to, missing)
-    start, now, end = (tuple(s["pos"]) if s["pos"] else None for s in (source, current, destination))
+RBS_STOP_GAP_KM = 10  # The track is routed through RBS's stations at least this far apart
+MAX_RBS_VIA = 60  # and through no more than this many of them
 
+def saved_position(session, code):
+    """A station's position without asking anyone: hand-set, bundled list, or looked up before."""
+    if code in station_coords:
+        return station_coords[code]
+    if code in station_list:
+        return station_list[code]
+    row = session.get(StationPosition, code)
+    return (row.lat, row.lon) if row is not None and row.lat is not None else None
+
+def saved_rbs_path(session, start, end):
+    """RBS's route from start to end as [[code, cumulative km], ...], if the extension saved it."""
+    row = session.get(RailDistance, (start, end)) if start and end else None
+    return json.loads(row.path) if row is not None and row.path else None
+
+def rbs_part(session, path, placed, km_before):
+    """One part of a rake's RBS route on the map: (line, approximate, stops). The track is routed through
+    RBS's stations that can be placed; when it can't be found the line runs straight from station to station.
+    placed has the positions already known for the rake's own stations; km_before is added to the stops' km."""
+    stops = []
+    for code, km in path:
+        pos = placed.get(code) or saved_position(session, code)
+        if pos:
+            stops.append({"code": code, "km": km, "pos": tuple(pos)})
+    if len(stops) < 2:
+        return [stops[0]["pos"]] if stops else [], True, stops
+    gap = max(RBS_STOP_GAP_KM, (stops[-1]["km"] - stops[0]["km"]) / MAX_RBS_VIA)
+    via, last_km = [], stops[0]["km"]
+    for stop in stops[1:-1]:
+        if stop["km"] - last_km >= gap:
+            via.append(stop["pos"])
+            last_km = stop["km"]
+    line = cached_route(session, "rbs:" + path[0][0], path[-1][0], stops[0]["pos"], stops[-1]["pos"],
+                        fetch=route_fetch, via=via)
+    shown = [{"label": station_label(s["code"]), "pos": list(s["pos"]), "km": round(km_before + s["km"], 1)}
+             for s in stops]
+    if line:
+        return line, False, shown
+    return [s["pos"] for s in stops], True, shown
+
+def rbs_route(session, source, current, destination):
+    """The map of a rake along RBS's route, from its source through where it is now to its yard, with RBS's
+    km; None when RBS's route hasn't been looked up for it."""
+    codes = [s["code"] for s in (source, current, destination)]
+    if not all(codes):
+        return None
+    pairs = rbs_route_pairs(*codes)
+    paths = [saved_rbs_path(session, *pair) for pair in pairs]
+    if not all(paths):
+        return None
+    placed = {s["code"]: s["pos"] for s in (source, current, destination) if s["pos"]}
+    if len(pairs) == 2:
+        done_path, left_path = paths
+    elif current["code"] == source["code"]:
+        done_path, left_path = None, paths[0]
+    else:
+        done_path, left_path = paths[0], None
+    km_done = done_path[-1][1] if done_path else 0
+    km_left = left_path[-1][1] if left_path else 0
+    done_line, done_rough, done_stops = rbs_part(session, done_path, placed, 0) if done_path else ([], False, [])
+    left_line, left_rough, left_stops = rbs_part(session, left_path, placed, km_done) if left_path else ([], False, [])
+    line = done_line + (left_line[1:] if done_line else left_line)
+    if not line:
+        return None
+    split = max(len(done_line) - 1, 0)
+    return {"line": line, "split": split, "rake_pos": line[split], "approximate": done_rough or left_rough,
+            "km_done": km_done, "km_left": km_left, "stops": done_stops + left_stops[1 if done_stops else 0:]}
+
+def map_route(session, source, current, destination, notes):
+    """The rake's route from OpenStreetMap's track alone, for when RBS's route isn't saved:
+    (line, split, rake_pos, approximate, km_done, km_left)."""
+    start, now, end = (tuple(s["pos"]) if s["pos"] else None for s in (source, current, destination))
     split = km_done = km_left = None
     rake_pos = now
     line, approximate = None, False
@@ -2061,9 +2172,29 @@ def rake_route(session, rake):
                 notes.append(f"Rake may be on a different route (more than {OFF_ROUTE_KM} km from the track route).")
     if not start:
         km_done = None  # Without the source, the km already travelled isn't known
+    return line, split, rake_pos, approximate, km_done, km_left
+
+def rake_route(session, rake):
+    """What the route map shows for one rake of the Raw Material Status page: RBS's route and km when the
+    extension has looked them up, else the track on OpenStreetMap with its km."""
+    missing, notes = [], []
+    source = route_station(session, rake.sttn_from, missing)
+    current = route_station(session, rake.crnt_locn, missing)
+    destination = route_station(session, rake.sttn_to, missing)
+
+    rbs = rbs_route(session, source, current, destination)
+    if rbs:
+        line, split, rake_pos, approximate = rbs["line"], rbs["split"], rbs["rake_pos"], rbs["approximate"]
+        km_done, km_left, stops, route_km = rbs["km_done"], rbs["km_left"], rbs["stops"], rbs["km_done"] + rbs["km_left"]
+        if approximate:
+            notes.append("Track not found \u2014 drawn from station to station along RBS's route.")
+    else:
+        notes.append("RBS route not looked up yet \u2014 showing the map's track route.")
+        line, split, rake_pos, approximate, km_done, km_left = map_route(session, source, current, destination, notes)
+        stops, route_km = [], rail_routes.line_km(line)
 
     rbs_km = rake.distance_km
-    if not approximate and km_left is not None and rbs_km and abs(km_left - rbs_km) > RBS_MISMATCH * rbs_km:
+    if not rbs and not approximate and km_left is not None and rbs_km and abs(km_left - rbs_km) > RBS_MISMATCH * rbs_km:
         notes.append(f"Track route is {round(km_left)} km left; RBS says {round(rbs_km)} km left "
                      "\u2014 the rake may take another route.")
 
@@ -2074,8 +2205,8 @@ def rake_route(session, rake):
         "stations": {"source": source, "current": current, "destination": destination},
         "line": [list(point) for point in line], "split": split,
         "rake_pos": list(rake_pos) if rake_pos else None, "approximate": approximate,
-        "route_km": rounded(rail_routes.line_km(line)), "km_done": rounded(km_done), "km_left": rounded(km_left),
-        "rbs_km_left": rounded(rbs_km), "notes": notes, "missing": missing,
+        "route_km": rounded(route_km), "km_done": rounded(km_done), "km_left": rounded(km_left),
+        "rbs_km_left": rounded(rbs_km), "notes": notes, "missing": missing, "rbs": bool(rbs), "stops": stops,
     }
 
 @app.route("/raw_materials/route")
