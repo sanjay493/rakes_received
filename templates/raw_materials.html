@@ -52,6 +52,7 @@
     .rm-tt-avg { font-weight: 700; color: var(--tt); font-size: 13px; margin-bottom: 2px; }
     .rm-tt-count { display: inline-block; background: var(--tt); color: white; border-radius: 50%; width: 22px; height: 22px; line-height: 22px; font-weight: bold; font-size: 10px; }
     .rm-tt-none { color: #999; font-size: 13px; }
+    .rm-nowrap { white-space: nowrap; }
     .rm-pct { color: #52606d; font-size: 11px; white-space: nowrap; }
     .rm-downloads { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 12px; }
     .rm-downloads a { text-decoration: none; text-align: center; }
@@ -148,7 +149,7 @@
     <h3 style="margin-top: 0;">Rakes</h3>
     <table class="rm-table rm-rakes">
         <thead>
-            <tr><th>Loaded</th><th>Source</th><th>Sub-commodity</th><th class="num">Wagons</th><th>Now at</th><th class="rm-tt-head">Transit Time (hrs <span class="rm-tt-key">Rakes Count</span>)<br><span>Best month · Last 30 days</span></th><th class="num">Time lapsed (hrs)</th><th class="num">Km left (% left)</th><th>Status</th><th>Rake ID</th></tr>
+            <tr><th>Loaded</th><th>Source</th><th>Sub-commodity</th><th>Wagons &amp; type</th><th>Now at</th><th class="rm-tt-head">Transit Time (hrs <span class="rm-tt-key">Rakes Count</span>)<br><span>Best month · Last 30 days</span></th><th class="num">Time lapsed (hrs)</th><th class="num">Km left (% left)</th><th>Status</th><th>Rake ID</th></tr>
         </thead>
         <tbody>
             {% for rake in rakes %}
@@ -171,7 +172,7 @@
     <p style="margin: 0 0 12px; color: #52606d; font-size: 13px;">The rakes above, for sub-commodity entry: day by day of loading, oldest first; each day's Coal, Imported Coal, then Iron Ore, by source station code.</p>
     <table class="rm-table rm-rakes">
         <thead>
-            <tr><th>Loaded</th><th>Source &rarr; Plant</th><th>Sub-commodity</th><th class="num">Wagons</th><th>Now at</th><th class="rm-tt-head">Transit Time (hrs <span class="rm-tt-key">Rakes Count</span>)<br><span>Best month · Last 30 days</span></th><th class="num">Time lapsed (hrs)</th><th class="num">Km left (% left)</th><th>Status</th><th>Rake ID</th></tr>
+            <tr><th>Loaded</th><th>Source &rarr; Plant</th><th>Sub-commodity</th><th>Wagons &amp; type</th><th>Now at</th><th class="rm-tt-head">Transit Time (hrs <span class="rm-tt-key">Rakes Count</span>)<br><span>Best month · Last 30 days</span></th><th class="num">Time lapsed (hrs)</th><th class="num">Km left (% left)</th><th>Status</th><th>Rake ID</th></tr>
         </thead>
         <tbody>
             {% for rake in by_date %}
@@ -225,8 +226,8 @@
                     {% else %}{% for name, count in rake.parts %}{% if not loop.first %} + {% endif %}{{ name }} {{ count }}{% endfor %}{% endif %}
                     {% if rake.check_wagons %}<span class="rm-warn">check wagons</span>{% endif %}
                 </span></td>
-                <td data-label="Wagons" class="num">{{ rake.wagons if rake.wagons is not none else '—' }}</td>
-                <td data-label="Now at">{{ rake.location }}</td>
+                <td data-label="Wagons & type" class="rm-nowrap">{{ rake.wagon_type }}</td>
+                <td data-label="Now at">{{ rake.location }}{% if rake.division %}<br><span class="rm-pct">{{ rake.division }}</span>{% endif %}</td>
                 <td data-label="Transit (hrs)" class="rm-tt"><span>
                     {{ transit_cell(rake.transit.best, 'best', 'Best monthly average transit time in the last year from this source') }}
                     {{ transit_cell(rake.transit.current, 'current', 'Average transit time in the last 30 days from this source') }}

@@ -504,6 +504,35 @@ def loading_date(value):
     first_word = text.split()[0]
     return (1, first_word), first_word
 
+# FOIS division codes (crnt_dvsn) to their names; a code not listed here is shown as it is.
+DIVISION_NAMES = {
+    "ADI": "Ahmedabad", "ADRA": "Adra", "AGRA": "Agra", "AII": "Ajmer", "APDJ": "Alipurduar",
+    "ASN": "Asansol", "BB": "Mumbai (CR)", "BCT": "Mumbai Central (WR)", "BKN": "Bikaner", "BPL": "Bhopal",
+    "BRC": "Vadodara", "BSB": "Varanasi", "BSL": "Bhusaval", "BSP": "Bilaspur", "BVC": "Bhavnagar",
+    "BZA": "Vijayawada", "CKP": "Chakradharpur", "DDU": "Pt. Deen Dayal Upadhyaya", "DHN": "Dhanbad",
+    "DLI": "Delhi", "DNR": "Danapur", "EDFC": "Eastern DFC", "FZR": "Firozpur", "GNT": "Guntur",
+    "GTL": "Guntakal", "HWH": "Howrah", "HYB": "Hyderabad", "IZN": "Izzatnagar", "JAT": "Jammu",
+    "JBP": "Jabalpur", "JHS": "Jhansi", "JP": "Jaipur", "JU": "Jodhpur", "KAWR": "Karwar (KRCL)",
+    "KGP": "Kharagpur", "KIR": "Katihar", "KOTA": "Kota", "KUR": "Khurda Road", "LJN": "Lucknow (NER)",
+    "LKO": "Lucknow (NR)", "LMG": "Lumding", "MAS": "Chennai", "MB": "Moradabad", "MDU": "Madurai",
+    "MLDT": "Malda", "MYS": "Mysuru", "NAG": "Nagpur (SECR)", "NED": "Nanded", "NGP": "Nagpur (CR)",
+    "PGT": "Palakkad", "PRYJ": "Prayagraj", "PUNE": "Pune", "R": "Raipur", "RGDA": "Rayagada",
+    "RJT": "Rajkot", "RN": "Ratnagiri (KRCL)", "RNC": "Ranchi", "RNY": "Rangiya", "RTM": "Ratlam",
+    "SA": "Salem", "SBC": "Bengaluru", "SBP": "Sambalpur", "SC": "Secunderabad", "SDAH": "Sealdah",
+    "SEE": "Sonpur", "SPJ": "Samastipur", "SUR": "Solapur", "TPJ": "Tiruchchirappalli", "TSK": "Tinsukia",
+    "TVC": "Thiruvananthapuram", "UBL": "Hubballi", "UMB": "Ambala", "VSKP": "Waltair",
+    "WDFC": "Western DFC",
+}
+
+
+def division_label(code):
+    """ "NAME Divn" for a FOIS division code, "CODE Divn" when it has no name, or None when blank."""
+    code = (code or "").strip().upper()
+    if not code:
+        return None
+    return f"{DIVISION_NAMES.get(code, code)} Divn"
+
+
 def station_label(code):
     """ "NAME (CODE)" for a station code, just the code when it has no name, or a dash when blank."""
     if not code:
@@ -1736,6 +1765,7 @@ def raw_material_data(plant="", missing_only=False, keep=""):
         rake.plant = DESTINATION_PLANTS[rake.sttn_to.strip().upper()]
         rake.section = raw_material_section(rake)
         rake.wagons = raw_rules.wagon_count(rake.totl_unts)
+        rake.wagon_type = " ".join(str(part) for part in (rake.wagons, (rake.load_type or "").strip()) if part) or "\u2014"
         rake.parts = entries.get(trip, []) if trip[0] else []
         rake.check_wagons = bool(rake.parts) and rake.wagons is not None and sum(n for _, n in rake.parts) != rake.wagons
         rake.can_enter = bool(trip[0])
@@ -1744,7 +1774,8 @@ def raw_material_data(plant="", missing_only=False, keep=""):
         rake.left_pct = share_left_pct(rake, rake.distance_km, distances)
         rake.source = station_label((rake.sttn_from or "").strip().upper())
         rake.siding = rake.sttn_to.strip().upper() if (rake.plant, rake.section) in raw_rules.SIDING_SHOWN else None
-        rake.location =station_label((rake.crnt_locn or "").strip().upper())
+        rake.location = station_label((rake.crnt_locn or "").strip().upper())
+        rake.division = division_label(rake.crnt_dvsn)
         rake.loaded = (rake.ldng_time or "").strip() or "No date"  # Date and time, as FOIS shows them
         rake.stabled = is_stabled(rake)
         rake.transit = transit.get(transit_key(rake)) or {"best": None, "current": None}

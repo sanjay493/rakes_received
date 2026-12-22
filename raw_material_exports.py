@@ -48,6 +48,11 @@ def source(rake):
     return f"{rake.source} → {rake.siding}" if rake.siding else rake.source
 
 
+def now_at(rake):
+    division = getattr(rake, "division", None)
+    return f"{rake.location}, {division}" if division else rake.location
+
+
 def km_left(rake):
     return None if rake.distance_km is None else round(rake.distance_km)
 
@@ -77,10 +82,10 @@ def summary_rows(data):
 
 # ------------------ EXCEL ------------------
 
-RAKE_HEADINGS = ["Plant", "Commodity", "Loaded", "Source", "Sub-commodity", "Wagons", "Now at",
+RAKE_HEADINGS = ["Plant", "Commodity", "Loaded", "Source", "Sub-commodity", "Wagons & type", "Now at",
                  "Best month transit (hrs)", "Best month rakes", "Last 30 days transit (hrs)", "Last 30 days rakes",
                  "Time lapsed (hrs)", "Km left", "Status", "Rake ID"]
-RAKE_EXCEL_WIDTHS = [8, 14, 17, 34, 26, 9, 30, 12, 10, 12, 10, 11, 9, 14, 20]
+RAKE_EXCEL_WIDTHS = [8, 14, 17, 34, 26, 16, 30, 12, 10, 12, 10, 11, 9, 14, 20]
 
 
 def sheet_heading(sheet, heading, data):
@@ -133,7 +138,7 @@ def add_rakes_sheet(workbook, data):
     for number, rake in enumerate(rakes):
         row = header + 1 + number
         put_values(sheet, row, [
-            rake.plant, rake.section, rake.loaded, source(rake), sub_commodity(rake), rake.wagons, rake.location,
+            rake.plant, rake.section, rake.loaded, source(rake), sub_commodity(rake), rake.wagon_type, now_at(rake),
             *slot(rake, "best"), *slot(rake, "current"), rake.lapsed_hrs, km_left(rake), status(rake),
             rake.rake_id or "",
         ])
@@ -161,10 +166,10 @@ def build_excel(data):
 # ------------------ PDF ------------------
 
 # The PDF's rake list puts each route's transit time and its rake count in one cell.
-RAKE_PDF_HEADINGS = ["Loaded", "Source", "Sub-commodity", "Wagons", "Now at", "Best month (hrs)",
+RAKE_PDF_HEADINGS = ["Loaded", "Source", "Sub-commodity", "Wagons & type", "Now at", "Best month (hrs)",
                      "Last 30 days (hrs)", "Time lapsed (hrs)", "Km left", "Status", "Rake ID"]
-RAKE_PDF_WIDTHS = [22, 46, 34, 15, 40, 19, 19, 16, 13, 20, 29]
-NUMERIC = {3, 5, 6, 7, 8}  # Columns of RAKE_PDF_HEADINGS aligned right
+RAKE_PDF_WIDTHS = [22, 46, 32, 20, 40, 19, 19, 16, 13, 20, 26]
+NUMERIC = {5, 6, 7, 8}  # Columns of RAKE_PDF_HEADINGS aligned right
 
 
 def transit_text(rake, kind):
@@ -216,8 +221,8 @@ def rakes_table(data, styles):
             row = len(body) - 1
             style += [("SPAN", (0, row), (-1, row)),
                       ("BACKGROUND", (0, row), (-1, row), colors.HexColor(f"#{LIGHT}"))]
-        values = [rake.loaded, source(rake), sub_commodity(rake), "—" if rake.wagons is None else rake.wagons,
-                  rake.location, transit_text(rake, "best"), transit_text(rake, "current"),
+        values = [rake.loaded, source(rake), sub_commodity(rake),
+                  rake.wagon_type, now_at(rake), transit_text(rake, "best"), transit_text(rake, "current"),
                   "—" if rake.lapsed_hrs is None else rake.lapsed_hrs,
                   "—" if km_left(rake) is None else km_left(rake), status(rake), rake.rake_id or "—"]
         line = [text_cell(value, right if column in NUMERIC else styles["cell"]) for column, value in enumerate(values)]
