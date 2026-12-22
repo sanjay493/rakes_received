@@ -85,8 +85,7 @@ def test_find_station_retries_with_short_forms_spelled_out():
     assert len(asked) == 2 and "BOBBILI+JN+railway" in asked[0]
 
 
-def test_overpass_skipped_for_a_while_after_it_fails(monkeypatch):
-    monkeypatch.setattr(rr, "_overpass_down_until", 0.0)
+def test_overpass_skipped_for_a_while_after_it_fails():
     overpass_calls = []
 
     def fake(url, data=None, timeout=10):
@@ -97,3 +96,50 @@ def test_overpass_skipped_for_a_while_after_it_fails(monkeypatch):
     rr.find_station("KETI", "KEOTI", fetch=fake)
     rr.find_station("ROU", "ROURKELA", fetch=fake)
     assert len(overpass_calls) == 1
+
+
+def test_fetch_json_keeps_the_http_status(monkeypatch):
+    import urllib.error
+
+    def refuse(*a, **k):
+        raise urllib.error.HTTPError("https://x", 400, "Bad Request", {}, io.BytesIO(b"no track found"))
+    monkeypatch.setattr(urllib.request, "urlopen", refuse)
+    with pytest.raises(rr.LookupFailed) as failure:
+        rr.fetch_json("https://example.invalid/x")
+    assert failure.value.status == 400
+
+
+def test_find_route_treats_a_refused_route_as_not_found():
+    def fake(url, data=None, timeout=10):
+        raise rr.LookupFailed("datafile not found", status=400)
+    assert rr.find_route((20.0, 81.0), (15.0, 88.0), fetch=fake) is None
+
+
+def test_nominatim_and_brouter_rest_after_a_failure():
+    calls = []
+
+    def down(url, data=None, timeout=10):
+        calls.append(url)
+        raise rr.LookupFailed("timed out")
+    for _ in range(2):
+        with pytest.raises(rr.LookupFailed):
+            rr.find_station("ROU", "ROURKELA", fetch=down)
+        with pytest.raises(rr.LookupFailed):
+            rr.find_route((20.0, 81.0), (21.0, 82.0), fetch=down)
+    assert len([u for u in calls if "nominatim" in u]) == 1 and len([u for u in calls if "brouter" in u]) == 1
+
+
+def test_nominatim_calls_spaced_across_threads():
+    import threading
+    import time
+    times = []
+
+    def ask():
+        rr._nominatim_wait()
+        times.append(time.monotonic())
+    threads = [threading.Thread(target=ask) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert abs(times[0] - times[1]) >= 0.95

@@ -6,6 +6,7 @@ Every outside call goes through a fetcher called as fetch(url, data=None, timeou
 pass a fake one. Points are (lat, lon)."""
 import json
 import math
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -17,13 +18,29 @@ OVERPASS_URL = "https://overpass-api.de/api/interpreter"
 BROUTER_URL = "https://brouter.de/brouter?"
 STATION_TYPES = ("station", "halt")
 
-_last_nominatim = 0.0  # Nominatim allows one request a second
-OVERPASS_REST_SECONDS = 600  # After Overpass fails, it is left alone this long (the public servers are often busy)
-_overpass_down_until = 0.0
+_last_nominatim = 0.0  # Nominatim allows one request a second, across all of the app's threads
+_nominatim_lock = threading.Lock()
+# After a service fails it is left alone this many seconds, so clicks don't each wait for it to time out.
+# Overpass's public servers are often busy, and it is only a first try.
+REST_SECONDS = {"overpass": 600, "nominatim": 60, "brouter": 60}
+_resting = {}  # service -> time.monotonic() until which it is left alone
 
 
 class LookupFailed(Exception):
-    """An outside service could not be asked or gave no usable answer (as opposed to "not found")."""
+    """An outside service could not be asked or gave no usable answer (as opposed to "not found").
+    status is the HTTP status when the service answered with an error."""
+
+    def __init__(self, message, status=None):
+        super().__init__(message)
+        self.status = status
+
+
+def _resting_now(service):
+    return time.monotonic() < _resting.get(service, 0.0)
+
+
+def _rest(service):
+    _resting[service] = time.monotonic() + REST_SECONDS[service]
 
 
 def haversine_km(a, b):
@@ -79,6 +96,8 @@ def fetch_json(url, data=None, timeout=10):
             if getattr(reply, "status", 200) != 200:
                 raise LookupFailed(f"HTTP {reply.status}")
             body = reply.read()
+    except urllib.error.HTTPError as error:
+        raise LookupFailed(f"HTTP {error.code}", status=error.code) from error
     except (urllib.error.URLError, OSError) as error:
         raise LookupFailed(str(error)) from error
     try:
@@ -98,31 +117,39 @@ def _overpass_station(code, fetch):
 
 
 def _nominatim_wait():
+    """Wait until a second after the last Nominatim request. The lock is held while waiting, so threads
+    asking at once go one after another."""
     global _last_nominatim
-    wait = 1.0 - (time.monotonic() - _last_nominatim)
-    if wait > 0:
-        time.sleep(wait)
-    _last_nominatim = time.monotonic()
+    with _nominatim_lock:
+        wait = 1.0 - (time.monotonic() - _last_nominatim)
+        if wait > 0:
+            time.sleep(wait)
+        _last_nominatim = time.monotonic()
 
 
 def find_station(code, name, fetch=fetch_json):
     """(lat, lon) of a station, or None if OpenStreetMap doesn't have it. Raises LookupFailed when
     Nominatim couldn't be asked, so the caller knows not to remember it as missing."""
-    global _overpass_down_until
     code = code.strip().upper()
-    if code.isalnum() and time.monotonic() >= _overpass_down_until:  # Only plain codes go into the query
+    if code.isalnum() and not _resting_now("overpass"):  # Only plain codes go into the query
         try:
             found = _overpass_station(code, fetch)
             if found:
                 return found
         except LookupFailed:
-            _overpass_down_until = time.monotonic() + OVERPASS_REST_SECONDS  # Nominatim is the main lookup
+            _rest("overpass")  # Nominatim is the main lookup
+    if _resting_now("nominatim"):
+        raise LookupFailed("Nominatim failed a moment ago")
     name = name or code
     for search in dict.fromkeys([name, spelled_out(name)]):  # The name as FOIS writes it, then spelled out
         _nominatim_wait()
         query = urllib.parse.urlencode({"q": f"{search} railway station", "countrycodes": "in",
                                         "format": "jsonv2", "extratags": 1, "limit": 5})
-        answer = fetch(NOMINATIM_URL + query, data=None, timeout=10)
+        try:
+            answer = fetch(NOMINATIM_URL + query, data=None, timeout=10)
+        except LookupFailed:
+            _rest("nominatim")
+            raise
         found = pick_station(code, search, answer if isinstance(answer, list) else [])
         if found:
             return found
@@ -142,7 +169,15 @@ def find_route(start, end, fetch=fetch_json):
     lonlats = f"{start[1]:.6f},{start[0]:.6f}|{end[1]:.6f},{end[0]:.6f}"
     query = urllib.parse.urlencode({"lonlats": lonlats, "profile": "rail", "alternativeidx": 0,
                                     "format": "geojson"}, safe=",|")
-    answer = fetch(BROUTER_URL + query, data=None, timeout=20)
+    if _resting_now("brouter"):
+        raise LookupFailed("BRouter failed a moment ago")
+    try:
+        answer = fetch(BROUTER_URL + query, data=None, timeout=20)
+    except LookupFailed as error:
+        if error.status and 400 <= error.status < 500:
+            return None  # BRouter's way of saying there is no route (e.g. "no track found")
+        _rest("brouter")
+        raise
     features = answer.get("features") if isinstance(answer, dict) else None
     if not features:
         return None

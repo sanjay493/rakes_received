@@ -227,6 +227,7 @@
     const mapDialog = document.getElementById("rm-map-dialog");
     const mapStatus = document.getElementById("rm-map-status");
     let leafletReady = null, routeMap = null, routeLayers = null;
+    let routeRequest = 0;  // Bumped by each open and close, so a late reply for an earlier rake is dropped
 
     function loadLeaflet() {
         if (!leafletReady) {
@@ -308,6 +309,7 @@
     }
 
     async function openRoute(button) {
+        const request = ++routeRequest;
         document.getElementById("rm-map-title").textContent = button.textContent;
         document.getElementById("rm-map-info").textContent = "";
         document.getElementById("rm-map-notes").replaceChildren();
@@ -320,11 +322,12 @@
                 loadLeaflet(),
             ]);
             const data = await reply.json();
+            if (request !== routeRequest) return;
             if (!reply.ok) throw new Error(data.error || "The route could not be found.");
             document.getElementById("rm-map-info").textContent = data.info;
             drawRoute(data);
         } catch (error) {
-            mapStatus.textContent = error.message;
+            if (request === routeRequest) mapStatus.textContent = error.message;
         }
     }
 
@@ -333,6 +336,8 @@
         if (button) openRoute(button);
     });
     mapDialog.querySelector(".rm-map-close").addEventListener("click", () => mapDialog.close());
+    // The close event comes a moment later: if another rake opened meanwhile, keep its request
+    mapDialog.addEventListener("close", () => { if (!mapDialog.open) routeRequest++; });
 </script>
 {% elif imported_at %}
 <div class="card">{% if missing_only %}Every rake here has its sub-commodity entered.{% else %}No loaded ore or coal rakes in this list.{% endif %}</div>
