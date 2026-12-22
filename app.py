@@ -371,13 +371,32 @@ commodity_mappings = load_mappings(COMMODITY_MAPPINGS_FILE)
 STATION_COORDS_FILE = data_path("station_coords.txt")
 
 def load_station_coords():
+    """Positions from the station_coords.txt that comes with the app, with the data folder's copy laid
+    over it: lines added in a release reach a server whose data folder has an older copy, and a
+    position changed on the server still wins."""
+    coords = {}
+    for path in dict.fromkeys((os.path.join(BASE_DIR, "station_coords.txt"), STATION_COORDS_FILE)):
+        try:
+            with open(path, encoding="utf-8") as f:
+                coords.update(rail_routes.parse_coords(f.read()))
+        except FileNotFoundError:
+            pass
+    return coords
+
+station_coords = load_station_coords()
+
+# Indian Railways stations by code, from datameet (github.com/datameet/railways, CC0). Read from the app
+# folder, not the data folder, so a newer copy comes with each release. station_coords.txt wins over it.
+STATION_LIST_FILE = os.path.join(BASE_DIR, "ir_stations.csv")
+
+def load_station_list():
     try:
-        with open(STATION_COORDS_FILE, encoding="utf-8") as f:
-            return rail_routes.parse_coords(f.read())
+        with open(STATION_LIST_FILE, encoding="utf-8") as f:
+            return rail_routes.parse_station_list(f.read())
     except FileNotFoundError:
         return {}
 
-station_coords = load_station_coords()
+station_list = load_station_list()
 
 def get_station_display_name(station_code):
     if not station_code:
@@ -488,13 +507,15 @@ def _still_fresh(row):
     return found or row.fetched_at > datetime.now(IST).replace(tzinfo=None) - timedelta(days=ROUTE_RETRY_DAYS)
 
 def station_position(session, code, fetch=None):
-    """(lat, lon) of a station for the route map, or None. Hand-set positions first, then the saved
-    lookup, then OpenStreetMap. A lookup that failed (service down) isn't saved, so it's tried again."""
+    """(lat, lon) of a station for the route map, or None. Hand-set positions first, then the bundled
+    station list, then the saved lookup, then OpenStreetMap. A lookup that failed (service down) isn't saved, so it's tried again."""
     code = (code or "").strip().upper()
     if not code:
         return None
     if code in station_coords:
         return station_coords[code]
+    if code in station_list:
+        return station_list[code]
     row = session.get(StationPosition, code)
     if row is not None and _still_fresh(row):
         return (row.lat, row.lon) if row.lat is not None else None
@@ -2001,10 +2022,26 @@ def rake_route(session, rake):
     destination = route_station(session, rake.sttn_to, missing)
     start, now, end = (tuple(s["pos"]) if s["pos"] else None for s in (source, current, destination))
 
-    # The track from the source, or from where the rake is now when the source can't be placed
-    begin, begin_code = (start, source["code"]) if start else (now, current["code"])
+    split = km_done = km_left = None
+    rake_pos = now
     line, approximate = None, False
-    if begin and end:
+    # From the source to where the rake is now, then on to the destination: the rake may have taken a
+    # longer way than the shortest track, and this way the line runs where it went
+    if start and now and end and current["code"] not in (source["code"], destination["code"]):
+        done_part = cached_route(session, source["code"], current["code"], start, now, fetch=route_fetch)
+        left_part = done_part and cached_route(session, current["code"], destination["code"], now, end,
+                                               fetch=route_fetch)
+        if done_part and left_part:
+            line, split = done_part + left_part[1:], len(done_part) - 1
+            km_done, km_left, rake_pos = rail_routes.line_km(done_part), rail_routes.line_km(left_part), line[split]
+            if rail_routes.haversine_km(now, rake_pos) > OFF_ROUTE_KM:
+                rake_pos = now
+                notes.append(f"The current station is more than {OFF_ROUTE_KM} km from the track; "
+                             "its position on the map may be wrong.")
+
+    # Otherwise the track from the source, or from where the rake is now when the source can't be placed
+    begin, begin_code = (start, source["code"]) if start else (now, current["code"])
+    if line is None and begin and end:
         if begin_code == destination["code"] or begin == end:
             line = [end]
         else:
@@ -2013,16 +2050,15 @@ def rake_route(session, rake):
         line, approximate = [p for p in (start, now, end) if p], True
         notes.append("Approximate line \u2014 track route not found")
 
-    split = km_done = km_left = None
-    rake_pos = now
-    if now and current["code"] == destination["code"] and end:
-        split, rake_pos, km_done, km_left = len(line) - 1, line[-1], rail_routes.line_km(line), 0
-    elif now and len(line) > 1:
-        spot = rail_routes.snap(line, now)
-        split, rake_pos, km_done, km_left = spot["index"], spot["point"], spot["km_before"], spot["km_after"]
-        if spot["off_km"] > OFF_ROUTE_KM:
-            rake_pos = now
-            notes.append(f"Rake may be on a different route (more than {OFF_ROUTE_KM} km from the track route).")
+    if split is None:  # Not yet split where the rake is
+        if now and current["code"] == destination["code"] and end:
+            split, rake_pos, km_done, km_left = len(line) - 1, line[-1], rail_routes.line_km(line), 0
+        elif now and len(line) > 1:
+            spot = rail_routes.snap(line, now)
+            split, rake_pos, km_done, km_left = spot["index"], spot["point"], spot["km_before"], spot["km_after"]
+            if spot["off_km"] > OFF_ROUTE_KM:
+                rake_pos = now
+                notes.append(f"Rake may be on a different route (more than {OFF_ROUTE_KM} km from the track route).")
     if not start:
         km_done = None  # Without the source, the km already travelled isn't known
 

@@ -1,5 +1,7 @@
 """The Raw Material Status page, against a database in a temporary folder."""
 import os
+import re
+import urllib.parse
 
 import pytest
 
@@ -23,6 +25,7 @@ def client(monkeypatch):
                         {"IOST": "IRON ORE", "STC": "COAL", "IMCL": "IMPORTED COAL", "PIOR": "PELLET"})
     monkeypatch.setattr(rakes_app, "station_mappings", {"BSUA": "BARSUA", "DMTO": "DUMETRA", "HSPG": "ROURKELA SIDING"})
     monkeypatch.setattr(rakes_app, "station_coords", {})
+    monkeypatch.setattr(rakes_app, "station_list", {})
     return rakes_app.app.test_client()
 
 
@@ -429,9 +432,16 @@ def test_received_page_and_downloads(received_client):
 PLACES = {"BARSUA": (22.0, 84.0), "DUMETRA": (22.02, 84.5), "ROURKELA+SIDING": (22.0, 85.0)}
 
 
+def brouter_ends(url):
+    """((lon, lat), (lon, lat)) a fake BRouter call asks for."""
+    lonlats = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)["lonlats"][0]
+    return tuple(tuple(float(n) for n in point.split(",")) for point in lonlats.split("|"))
+
+
 def fake_fetch(url, data=None, timeout=10):
-    if "brouter" in url:
-        return {"features": [{"geometry": {"coordinates": [[84.0, 22.0], [84.5, 22.0], [85.0, 22.0]]}}]}
+    if "brouter" in url:  # A track along latitude 22 from the start's longitude to the end's
+        (lon1, _), (lon2, _) = brouter_ends(url)
+        return {"features": [{"geometry": {"coordinates": [[lon1, 22.0], [lon2, 22.0]]}}]}
     if "overpass" in url:
         return {"elements": []}
     for name, (lat, lon) in PLACES.items():
@@ -524,3 +534,48 @@ def test_route_map_dialog_comes_before_its_script(client):
     send(client, rake("R1"))
     page = client.get("/raw_materials").get_data(as_text=True)
     assert page.index('id="rm-map-dialog"') < page.index('getElementById("rm-map-dialog")')
+
+
+def test_route_map_has_a_legend_for_km_covered_and_left_in_two_colours(client):
+    send(client, rake("R1"))
+    page = client.get("/raw_materials").get_data(as_text=True)
+    assert '<span class="rm-key rm-key-done"></span> Covered <b id="rm-km-done">' in page
+    assert '<span class="rm-key rm-key-left"></span> Left <b id="rm-km-left">' in page
+    colours = {name: re.search(rf"--rm-{name}: (#[0-9a-f]{{6}})", page).group(1) for name in ("done", "left")}
+    assert colours["done"] != colours["left"]
+
+
+def test_route_runs_through_where_the_rake_is_now(client, monkeypatch):
+    """Source to current station and current station to destination, so a rake that took a longer way
+    than the shortest track is drawn on the track it took."""
+    asked = []
+
+    def fetch(url, data=None, timeout=10):
+        if "brouter" in url:
+            ends = brouter_ends(url)
+            asked.append(ends)
+            if ends == ((84.0, 22.0), (84.5, 22.02)):  # Barsua to Dumetra: a way round by the north
+                return {"features": [{"geometry": {"coordinates": [[84.0, 22.0], [84.25, 22.5], [84.5, 22.0]]}}]}
+            if ends == ((84.5, 22.02), (85.0, 22.0)):  # Dumetra to Rourkela
+                return {"features": [{"geometry": {"coordinates": [[84.5, 22.0], [85.0, 22.0]]}}]}
+            pytest.fail(f"asked for the direct route {ends}")
+        return fake_fetch(url, data=data, timeout=timeout)
+    monkeypatch.setattr(rakes_app, "route_fetch", fetch)
+    send(client, rake("R1"))
+    data = route_of_first(client).get_json()
+    assert data["line"] == [[22.0, 84.0], [22.5, 84.25], [22.0, 84.5], [22.0, 85.0]] and data["split"] == 2
+    north = rakes_app.rail_routes.line_km([(22.0, 84.0), (22.5, 84.25), (22.0, 84.5)])
+    assert data["km_done"] == pytest.approx(north, abs=0.1) and data["km_left"] == pytest.approx(51.6, abs=1)
+    assert data["rake_pos"] == [22.0, 84.5] and data["notes"] == [] and len(asked) == 2
+
+
+def test_route_goes_direct_when_a_part_through_the_current_station_is_not_found(client, monkeypatch):
+    def fetch(url, data=None, timeout=10):
+        if "brouter" in url and brouter_ends(url) == ((84.0, 22.0), (84.5, 22.02)):
+            raise rakes_app.rail_routes.LookupFailed("no track found", status=400)
+        return fake_fetch(url, data=data, timeout=timeout)
+    monkeypatch.setattr(rakes_app, "route_fetch", fetch)
+    send(client, rake("R1"))
+    data = route_of_first(client).get_json()
+    assert data["line"] == [[22.0, 84.0], [22.0, 85.0]] and data["approximate"] is False
+    assert data["split"] == 0 and data["km_left"] == pytest.approx(103.2, abs=1)

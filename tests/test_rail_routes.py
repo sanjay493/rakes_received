@@ -143,3 +143,75 @@ def test_nominatim_calls_spaced_across_threads():
     for thread in threads:
         thread.join()
     assert abs(times[0] - times[1]) >= 0.95
+
+
+GEOJSON = {"features": [{"geometry": {"coordinates": [[81.0, 20.0], [82.0, 21.0]]}}]}
+BUSY = "HTTP 400: operation killed by thread-priority-watchdog after 0 seconds"
+
+
+def test_fetch_json_keeps_the_reply_text(monkeypatch):
+    import urllib.error
+
+    def refuse(*a, **k):
+        raise urllib.error.HTTPError("https://x", 400, "Bad Request", {}, io.BytesIO(b"no track found"))
+    monkeypatch.setattr(urllib.request, "urlopen", refuse)
+    with pytest.raises(rr.LookupFailed) as failure:
+        rr.fetch_json("https://example.invalid/x")
+    assert "no track found" in str(failure.value)
+
+
+def test_fetch_json_marks_a_timeout(monkeypatch):
+    def slow(*a, **k):
+        raise TimeoutError("The read operation timed out")
+    monkeypatch.setattr(urllib.request, "urlopen", slow)
+    with pytest.raises(rr.LookupFailed) as failure:
+        rr.fetch_json("https://example.invalid/x")
+    assert failure.value.timed_out
+
+
+def test_find_route_asks_again_when_brouter_is_busy(monkeypatch):
+    monkeypatch.setattr(rr, "BUSY_WAIT_SECONDS", 0)
+    answers = [rr.LookupFailed(BUSY, status=400), GEOJSON]
+
+    def fake(url, data=None, timeout=10):
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+    assert rr.find_route((20.0, 81.0), (21.0, 82.0), fetch=fake) == [(20.0, 81.0), (21.0, 82.0)]
+
+
+def test_find_route_busy_twice_is_a_failure_not_no_route(monkeypatch):
+    monkeypatch.setattr(rr, "BUSY_WAIT_SECONDS", 0)
+
+    def busy(url, data=None, timeout=10):
+        raise rr.LookupFailed(BUSY, status=400)
+    with pytest.raises(rr.LookupFailed):
+        rr.find_route((20.0, 81.0), (21.0, 82.0), fetch=busy)
+
+
+def test_find_route_waits_up_to_a_minute():
+    waits = []
+
+    def fake(url, data=None, timeout=10):
+        waits.append(timeout)
+        return GEOJSON
+    rr.find_route((20.0, 81.0), (21.0, 82.0), fetch=fake)
+    assert waits == [60]
+
+
+def test_brouter_not_rested_after_one_long_route_times_out():
+    calls = []
+
+    def slow(url, data=None, timeout=10):
+        calls.append(url)
+        raise rr.LookupFailed("timed out", timed_out=True)
+    for _ in range(2):
+        with pytest.raises(rr.LookupFailed):
+            rr.find_route((20.0, 81.0), (21.0, 82.0), fetch=slow)
+    assert len(calls) == 2
+
+
+def test_parse_station_list_reads_code_lat_lon():
+    text = "code,lat,lon,name\nBLS,21.500521,86.919582,BALASORE\nBAD,x,y,Broken\n,1,2,No code\nbwn,23.25,87.87,Barddhaman\n"
+    assert rr.parse_station_list(text) == {"BLS": (21.500521, 86.919582), "BWN": (23.25, 87.87)}

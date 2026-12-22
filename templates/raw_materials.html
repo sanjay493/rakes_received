@@ -87,6 +87,12 @@
     .rm-map-dialog p, .rm-map-notes { margin: 6px 0; font-size: 13px; color: #52606d; }
     .rm-map-notes { padding-left: 18px; color: #8a4b00; }
     .rm-map { height: 70vh; border-radius: 6px; }
+    .rm-map-dialog { --rm-done: #15803d; --rm-left: #ea580c; }
+    .rm-map-dialog .rm-map-legend { color: #1f3a5f; }
+    .rm-key { display: inline-block; width: 22px; height: 5px; border-radius: 3px; vertical-align: middle; margin-left: 10px; }
+    .rm-key:first-child { margin-left: 0; }
+    .rm-key-done { background: var(--rm-done); }
+    .rm-key-left { background: var(--rm-left); }
 </style>
 
 <div class="card">
@@ -205,6 +211,8 @@
         <div><strong id="rm-map-title"></strong> <span id="rm-map-info"></span></div>
         <button type="button" class="rm-map-close" aria-label="Close map">&#x2715;</button>
     </div>
+    <p id="rm-map-legend" class="rm-map-legend" hidden><span class="rm-key rm-key-done"></span> Covered <b id="rm-km-done"></b>
+        <span class="rm-key rm-key-left"></span> Left <b id="rm-km-left"></b></p>
     <p id="rm-map-status" role="status"></p>
     <ul id="rm-map-notes" class="rm-map-notes"></ul>
     <div id="rm-map" class="rm-map"></div>
@@ -265,14 +273,25 @@
         routeLayers.clearLayers();
         routeMap.invalidateSize();
 
-        const colour = data.approximate ? "#8a8a8a" : "#1f3a5f";
+        // Covered and left in their own colours (from the dialog's CSS); dashed when the line is approximate
+        const style = getComputedStyle(mapDialog);
+        const done = style.getPropertyValue("--rm-done").trim(), left = style.getPropertyValue("--rm-left").trim();
+        const dash = data.approximate ? "6 6" : null;
+        const kmText = (km) => km === null ? "not known" : `${km} km`;
         const line = data.line;
         if (line.length > 1) {
-            if (data.split === null || data.approximate) {
-                L.polyline(line, {color: colour, weight: 4, dashArray: "6 6"}).addTo(routeLayers);
+            if (data.split === null) {  // Where the rake is isn't on the map
+                L.polyline(line, {color: "#6b7280", weight: 4, dashArray: "6 6"})
+                    .bindTooltip(textTip("Route")).addTo(routeLayers);
             } else {
-                L.polyline(line.slice(0, data.split + 1), {color: colour, weight: 4}).addTo(routeLayers);
-                L.polyline(line.slice(data.split), {color: colour, weight: 4, dashArray: "6 6"}).addTo(routeLayers);
+                if (data.split > 0) {
+                    L.polyline(line.slice(0, data.split + 1), {color: done, weight: 5, dashArray: dash})
+                        .bindTooltip(textTip("Covered: " + kmText(data.km_done))).addTo(routeLayers);
+                }
+                if (data.split < line.length - 1) {
+                    L.polyline(line.slice(data.split), {color: left, weight: 5, dashArray: dash})
+                        .bindTooltip(textTip("Left: " + kmText(data.km_left))).addTo(routeLayers);
+                }
             }
         }
         const points = line.slice();
@@ -294,11 +313,15 @@
         else if (points.length === 1) routeMap.setView(points[0], 11);
         else routeMap.setView([22.5, 82.5], 5);
 
-        const km = [];
-        if (data.km_done !== null) km.push(`${data.km_done} km done`);
-        if (data.km_left !== null) km.push(`${data.km_left} km left`);
-        if (data.rbs_km_left !== null) km.push(`RBS: ${data.rbs_km_left} km left`);
-        mapStatus.textContent = points.length ? km.join(" \u00b7 ") : "None of this rake's stations could be placed on the map.";
+        const legend = document.getElementById("rm-map-legend");
+        legend.hidden = data.split === null;
+        document.getElementById("rm-km-done").textContent = data.stations.source.pos ? kmText(data.km_done)
+            : "not known (source not on the map)";
+        document.getElementById("rm-km-left").textContent = kmText(data.km_left);
+        const status = [];
+        if (data.route_km !== null && data.stations.source.pos && data.line.length > 1) status.push(`Route ${data.route_km} km`);
+        if (data.rbs_km_left !== null) status.push(`RBS: ${data.rbs_km_left} km left`);
+        mapStatus.textContent = points.length ? status.join(" \u00b7 ") : "None of this rake's stations could be placed on the map.";
         const notes = data.notes.slice();
         if (data.missing.length) notes.push("Not found on the map: " + data.missing.join(", "));
         for (const note of notes) {
@@ -313,7 +336,8 @@
         document.getElementById("rm-map-title").textContent = button.textContent;
         document.getElementById("rm-map-info").textContent = "";
         document.getElementById("rm-map-notes").replaceChildren();
-        mapStatus.textContent = "Finding route\u2026";
+        document.getElementById("rm-map-legend").hidden = true;
+        mapStatus.textContent = "Finding route\u2026 (a long route can take up to a minute the first time)";
         if (routeLayers) routeLayers.clearLayers();
         mapDialog.showModal();
         try {

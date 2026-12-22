@@ -12,6 +12,7 @@ def db(monkeypatch):
         session.query(model).delete()
     session.commit()
     monkeypatch.setattr(rakes_app, "station_coords", {})
+    monkeypatch.setattr(rakes_app, "station_list", {})
     monkeypatch.setattr(rakes_app, "station_mappings", {"KETI": "KEOTI"})
     yield session
     session.close()
@@ -61,3 +62,24 @@ def test_cached_route_saves_line_and_km(db):
     assert db.get(rakes_app.RailRoute, ("AAA", "BBB")).km == pytest.approx(111.2, abs=0.5)
     assert rakes_app.cached_route(db, "AAA", "BBB", (20.0, 81.0), (21.0, 81.0),
                                   fetch=lambda *a, **k: pytest.fail("cached")) == line
+
+
+def test_bundled_station_list_used_before_looking_up(db, monkeypatch):
+    monkeypatch.setattr(rakes_app, "station_list", {"BLS": (21.5, 86.92)})
+    assert rakes_app.station_position(db, "bls", fetch=lambda *a, **k: pytest.fail("no lookup")) == (21.5, 86.92)
+
+
+def test_override_file_wins_over_bundled_list(db, monkeypatch):
+    monkeypatch.setattr(rakes_app, "station_list", {"KETI": (3.0, 4.0)})
+    monkeypatch.setattr(rakes_app, "station_coords", {"KETI": (1.0, 2.0)})
+    assert rakes_app.station_position(db, "KETI") == (1.0, 2.0)
+
+
+def test_station_coords_combine_bundled_file_and_data_copy(tmp_path, monkeypatch):
+    bundled, data = tmp_path / "app", tmp_path / "data"
+    bundled.mkdir(), data.mkdir()
+    (bundled / "station_coords.txt").write_text("HDCB = 22.0, 88.0\nBSPC = 21.0, 81.0\n", encoding="utf-8")
+    (data / "station_coords.txt").write_text("BSPC = 1.0, 2.0\n", encoding="utf-8")
+    monkeypatch.setattr(rakes_app, "BASE_DIR", str(bundled))
+    monkeypatch.setattr(rakes_app, "STATION_COORDS_FILE", str(data / "station_coords.txt"))
+    assert rakes_app.load_station_coords() == {"HDCB": (22.0, 88.0), "BSPC": (1.0, 2.0)}

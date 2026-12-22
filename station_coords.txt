@@ -12,9 +12,49 @@ BSPC = 21.2173981, 81.4627354
 BSCS = 23.6579595, 86.0839161
 # Durgapur Steel Plant: Durgapur station
 DSEY = 23.4948620, 87.3181832
+DSPY = 23.4948620, 87.3181832
 # IISCO Steel Plant, Burnpur: Burnpur station
 IISD = 23.6727483, 86.9394551
 BCME = 23.6727483, 86.9394551
 # Rourkela Steel Plant: Rourkela Junction
 HSPG = 22.2277166, 84.8631585
 NHSB = 22.2277166, 84.8631585
+
+# Sources and yards OpenStreetMap doesn't know by their FOIS code or name. Each is set to the port,
+# mine or station it serves (from OpenStreetMap, 2026-12-22); the track route starts on the nearest line.
+# Haldia Docks (Haldia Dock Complex)
+HDCB = 22.0375660, 88.0890330
+HDCG = 22.0375660, 88.0890330
+# Dhamra Port
+DPCB = 20.8313390, 86.9638890
+# Paradeep Port: Cargo Berth Siding and Deep Draught Berths
+CBSP = 20.2762470, 86.6838270
+DDSP = 20.2762470, 86.6838270
+# Rowghat: the Dalli-Rowghat line south of Antagarh isn't on the map yet, so Antagarh station
+RWT = 20.0924500, 81.1389910
+# Kondey siding, Dalli Rajhara: Dalli Rajhara station
+KSDJ = 20.5875740, 81.0684510
+# Gudum halt, on the same line
+GUDM = 20.4382170, 81.0854800
+# Visakhapatnam: port berths, and the Waltair marshalling yard next to Visakhapatnam station
+VGSD = 17.6914890, 83.2891390
+VSPV = 17.6914890, 83.2891390
+VZP = 17.6914890, 83.2891390
+DYDY = 17.7214300, 83.2906220
+# Gangavaram Port
+MGPV = 17.6365830, 83.2240230
+# Finished Product Yard, Visakhapatnam Steel Plant
+FPY = 17.6173820, 83.1956390
+# Kiriburu fines and lumps: the Kiriburu-Meghahatuburu loading plant
+FOS = 22.0990650, 85.2528780
+SOBK = 22.0990650, 85.2528780
+# Barsua-Taldih: Barsuan station
+PBSB = 21.8445100, 85.1194760
+# Kalta mine
+HLSR = 21.9678930, 85.2159780
+# Chasnala colliery and Jamadoba washery, Dhanbad
+CCSP = 23.6666750, 86.4333160
+JDWS = 23.7007740, 86.4103990
+# Barddhaman up and down yards: Barddhaman Junction
+BWNU = 23.2497180, 87.8702810
+BWND = 23.2497180, 87.8702810

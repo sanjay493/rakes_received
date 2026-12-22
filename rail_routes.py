@@ -4,6 +4,8 @@ Station positions come from OpenStreetMap: Overpass by station code when it answ
 station name. Track routes come from BRouter's rail profile, which follows OpenStreetMap railway lines.
 Every outside call goes through a fetcher called as fetch(url, data=None, timeout=...), so tests can
 pass a fake one. Points are (lat, lon)."""
+import csv
+import io
 import json
 import math
 import threading
@@ -24,15 +26,20 @@ _nominatim_lock = threading.Lock()
 # Overpass's public servers are often busy, and it is only a first try.
 REST_SECONDS = {"overpass": 600, "nominatim": 60, "brouter": 60}
 _resting = {}  # service -> time.monotonic() until which it is left alone
+BROUTER_TIMEOUT = 60  # A route of 1000 km or more can take BRouter half a minute
+# BRouter answers HTTP 400 "operation killed by thread-priority-watchdog" when it is busy: that is not "no route"
+BUSY_WORDS = ("watchdog", "killed")
+BUSY_WAIT_SECONDS = 3
 
 
 class LookupFailed(Exception):
     """An outside service could not be asked or gave no usable answer (as opposed to "not found").
     status is the HTTP status when the service answered with an error."""
 
-    def __init__(self, message, status=None):
+    def __init__(self, message, status=None, timed_out=False):
         super().__init__(message)
         self.status = status
+        self.timed_out = timed_out
 
 
 def _resting_now(service):
@@ -70,6 +77,21 @@ def parse_coords(text):
     return coords
 
 
+def parse_station_list(text):
+    """{CODE: (lat, lon)} from "code,lat,lon,name" CSV lines (the bundled list of stations).
+    The header and unreadable lines are skipped."""
+    stations = {}
+    for row in csv.reader(io.StringIO(text or "")):
+        if len(row) < 3 or not row[0].strip():
+            continue
+        try:
+            lat, lon = float(row[1]), float(row[2])
+        except ValueError:
+            continue
+        stations[row[0].strip().upper()] = (lat, lon)
+    return stations
+
+
 def snap(line, point):
     """Where point sits on line: the nearest vertex, how far off the line it is, and km on each side."""
     index = min(range(len(line)), key=lambda i: haversine_km(line[i], point))
@@ -97,9 +119,15 @@ def fetch_json(url, data=None, timeout=10):
                 raise LookupFailed(f"HTTP {reply.status}")
             body = reply.read()
     except urllib.error.HTTPError as error:
-        raise LookupFailed(f"HTTP {error.code}", status=error.code) from error
+        try:
+            text = error.read(300).decode("utf-8", "replace").strip()
+        except (OSError, ValueError, AttributeError):
+            text = ""
+        raise LookupFailed(f"HTTP {error.code}: {text}" if text else f"HTTP {error.code}",
+                           status=error.code) from error
     except (urllib.error.URLError, OSError) as error:
-        raise LookupFailed(str(error)) from error
+        reason = getattr(error, "reason", error)
+        raise LookupFailed(str(error), timed_out=isinstance(reason, TimeoutError)) from error
     try:
         return json.loads(body)
     except ValueError as error:
@@ -171,13 +199,20 @@ def find_route(start, end, fetch=fetch_json):
                                     "format": "geojson"}, safe=",|")
     if _resting_now("brouter"):
         raise LookupFailed("BRouter failed a moment ago")
-    try:
-        answer = fetch(BROUTER_URL + query, data=None, timeout=20)
-    except LookupFailed as error:
-        if error.status and 400 <= error.status < 500:
-            return None  # BRouter's way of saying there is no route (e.g. "no track found")
-        _rest("brouter")
-        raise
+    for attempt in range(2):
+        try:
+            answer = fetch(BROUTER_URL + query, data=None, timeout=BROUTER_TIMEOUT)
+            break
+        except LookupFailed as error:
+            busy = any(word in str(error).lower() for word in BUSY_WORDS)
+            if busy and attempt == 0:
+                time.sleep(BUSY_WAIT_SECONDS)  # BRouter cuts off a request that comes too soon after another
+                continue
+            if error.status and 400 <= error.status < 500 and not busy:
+                return None  # BRouter's way of saying there is no route (e.g. "no track found")
+            if not error.timed_out:  # A long route can take a while; that doesn't mean BRouter is down
+                _rest("brouter")
+            raise
     features = answer.get("features") if isinstance(answer, dict) else None
     if not features:
         return None
