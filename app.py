@@ -1979,6 +1979,78 @@ def raw_material_excel():
 def raw_material_pdf():
     return raw_material_download(raw_material_exports.build_pdf, ".pdf", "application/pdf")
 
+# ------------------ RAKE ROUTE MAP ------------------
+
+route_fetch = None  # Fetcher for the route map's outside lookups; None means the real one (tests set a fake)
+OFF_ROUTE_KM = 25  # A current station further than this from the track route is shown where it is
+RBS_MISMATCH = 0.15  # Note when the route's km left differs from RBS's by more than this share
+
+def route_station(session, code, missing):
+    """One station for the route map, adding its code to missing when it can't be placed."""
+    code = (code or "").strip().upper()
+    pos = station_position(session, code, fetch=route_fetch) if code else None
+    if code and pos is None and code not in missing:
+        missing.append(code)
+    return {"code": code, "label": station_label(code), "pos": list(pos) if pos else None}
+
+def rake_route(session, rake):
+    """What the route map shows for one rake of the Raw Material Status page."""
+    missing, notes = [], []
+    source = route_station(session, rake.sttn_from, missing)
+    current = route_station(session, rake.crnt_locn, missing)
+    destination = route_station(session, rake.sttn_to, missing)
+    start, now, end = (tuple(s["pos"]) if s["pos"] else None for s in (source, current, destination))
+
+    line, approximate = None, False
+    if start and end:
+        if source["code"] == destination["code"] or start == end:
+            line = [end]
+        else:
+            line = cached_route(session, source["code"], destination["code"], start, end, fetch=route_fetch)
+    if not line:
+        line, approximate = [p for p in (start, now, end) if p], True
+        notes.append("Approximate line \u2014 track route not found")
+
+    split = rake_pos = km_done = km_left = None
+    if now and line:
+        if current["code"] == destination["code"]:
+            split, rake_pos, km_done, km_left = len(line) - 1, line[-1], rail_routes.line_km(line), 0
+        else:
+            spot = rail_routes.snap(line, now)
+            split, rake_pos, km_done, km_left = spot["index"], spot["point"], spot["km_before"], spot["km_after"]
+            if spot["off_km"] > OFF_ROUTE_KM:
+                rake_pos = now
+                notes.append(f"Rake may be on a different route (more than {OFF_ROUTE_KM} km from the track route).")
+
+    rbs_km = rake.distance_km
+    if not approximate and km_left is not None and rbs_km and abs(km_left - rbs_km) > RBS_MISMATCH * rbs_km:
+        notes.append(f"Track route is {round(km_left)} km left; RBS says {round(rbs_km)} km left "
+                     "\u2014 the rake may take another route.")
+
+    rounded = lambda km: None if km is None else round(km, 1)
+    info = rake.location + (f", {rake.division}" if rake.division else "") + f" \u00b7 {rake.wagon_type}"
+    return {
+        "rake_id": rake.rake_id, "info": info,
+        "stations": {"source": source, "current": current, "destination": destination},
+        "line": [list(point) for point in line], "split": split,
+        "rake_pos": list(rake_pos) if rake_pos else None, "approximate": approximate,
+        "route_km": rounded(rail_routes.line_km(line)), "km_done": rounded(km_done), "km_left": rounded(km_left),
+        "rbs_km_left": rounded(rbs_km), "notes": notes, "missing": missing,
+    }
+
+@app.route("/raw_materials/route")
+def raw_material_route():
+    """The route map of one rake listed on Raw Material Status, by its row anchor."""
+    anchor = request.args.get("rake", "")
+    rake = next((r for r in raw_material_data().get("rakes", []) if r.anchor == anchor), None)
+    if rake is None:
+        return jsonify({"error": "Rake not found in the latest list."}), 404
+    session = SessionDB()
+    try:
+        return jsonify(rake_route(session, rake))
+    finally:
+        session.close()
+
 # ------------------ RECEIVED RAKES BY SUB-COMMODITY ------------------
 
 RECEIVED_DEFAULT_DAYS = 7  # The page opens on the last 7 days, today included

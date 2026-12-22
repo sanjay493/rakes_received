@@ -15,13 +15,14 @@ def client(monkeypatch):
     assert os.path.dirname(rakes_app.engine.url.database) == os.environ["DATA_DIR"]
     session = rakes_app.SessionDB()
     for model in (rakes_app.RakeSubCommodity, rakes_app.InboundRake, rakes_app.Rake,
-                  rakes_app.RailDistance, rakes_app.StationLookup):
+                  rakes_app.RailDistance, rakes_app.StationLookup, rakes_app.StationPosition, rakes_app.RailRoute):
         session.query(model).delete()
     session.commit()
     session.close()
     monkeypatch.setattr(rakes_app, "commodity_mappings",
                         {"IOST": "IRON ORE", "STC": "COAL", "IMCL": "IMPORTED COAL", "PIOR": "PELLET"})
     monkeypatch.setattr(rakes_app, "station_mappings", {"BSUA": "BARSUA", "DMTO": "DUMETRA", "HSPG": "ROURKELA SIDING"})
+    monkeypatch.setattr(rakes_app, "station_coords", {})
     return rakes_app.app.test_client()
 
 
@@ -422,3 +423,61 @@ def test_received_page_and_downloads(received_client):
     assert "Lump 30 + Fines 28" in [cell.value for cell in workbook["Received rakes"]["G"]]
     pdf = received_client.get("/received_sub_commodities/report.pdf?start=2026-12-01&end=2026-12-04")
     assert pdf.status_code == 200 and pdf.data.startswith(b"%PDF")
+
+
+
+PLACES = {"BARSUA": (22.0, 84.0), "DUMETRA": (22.02, 84.5), "ROURKELA+SIDING": (22.0, 85.0)}
+
+
+def fake_fetch(url, data=None, timeout=10):
+    if "brouter" in url:
+        return {"features": [{"geometry": {"coordinates": [[84.0, 22.0], [84.5, 22.0], [85.0, 22.0]]}}]}
+    if "overpass" in url:
+        return {"elements": []}
+    for name, (lat, lon) in PLACES.items():
+        if name in url:
+            return [{"category": "railway", "type": "station", "name": name.replace("+", " ").title(),
+                     "lat": str(lat), "lon": str(lon), "extratags": {}}]
+    return []
+
+
+def route_of_first(client):
+    return client.get(f"/raw_materials/route?rake={rakes_app.raw_material_data()['rakes'][0].anchor}")
+
+
+def test_route_json_for_listed_rake(client, monkeypatch):
+    monkeypatch.setattr(rakes_app, "route_fetch", fake_fetch)
+    send(client, rake("R1"))
+    data = route_of_first(client).get_json()
+    assert data["rake_id"] == "R1" and data["split"] == 1 and data["approximate"] is False
+    assert data["stations"]["current"]["label"] == "DUMETRA (DMTO)" and data["missing"] == []
+    assert data["km_done"] == pytest.approx(51.6, abs=1) and data["rake_pos"] == [22.0, 84.5]
+
+
+def test_route_unknown_rake_404(client):
+    reply = client.get("/raw_materials/route?rake=rake-nope")
+    assert reply.status_code == 404 and reply.get_json() == {"error": "Rake not found in the latest list."}
+
+
+def test_route_falls_back_to_straight_line_and_lists_missing(client, monkeypatch):
+    def fetch(url, data=None, timeout=10):
+        if "brouter" in url:
+            raise rakes_app.rail_routes.LookupFailed("down")
+        if "DUMETRA" in url:
+            return []
+        return fake_fetch(url, data=data, timeout=timeout)
+    monkeypatch.setattr(rakes_app, "route_fetch", fetch)
+    send(client, rake("R1"))
+    data = route_of_first(client).get_json()
+    assert data["approximate"] is True and data["missing"] == ["DMTO"] and len(data["line"]) == 2
+    assert data["rake_pos"] is None and "Approximate line — track route not found" in data["notes"]
+
+
+def test_route_at_destination_needs_no_router(client, monkeypatch):
+    def fetch(url, data=None, timeout=10):
+        assert "brouter" not in url
+        return fake_fetch(url, data=data, timeout=timeout)
+    monkeypatch.setattr(rakes_app, "route_fetch", fetch)
+    send(client, rake("R1", src="HSPG", at="HSPG"))
+    data = route_of_first(client).get_json()
+    assert data["km_left"] == 0 and data["line"] == [[22.0, 85.0]]
