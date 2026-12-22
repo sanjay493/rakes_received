@@ -22,6 +22,8 @@ import received_exports
 import indents as indent_rules
 import raw_materials as raw_rules
 import rake_trips as trip_rules
+import rail_routes
+import json
 
 # ------------------ APP SETUP ------------------
 
@@ -249,6 +251,27 @@ class StationLookup(Base):
     name = Column(String)
     fetched_at = Column(DateTime, nullable=False)
 
+class StationPosition(Base):
+    """Where a station is, looked up once on OpenStreetMap for the rake route map. lat and lon are
+    empty when it wasn't found; that is asked again after ROUTE_RETRY_DAYS."""
+    __tablename__ = "station_positions"
+
+    code = Column(String, primary_key=True)
+    lat = Column(Float)
+    lon = Column(Float)
+    fetched_at = Column(DateTime, nullable=False)
+
+class RailRoute(Base):
+    """The track from one station to another, found once with BRouter's rail profile. line is a JSON
+    list of [lat, lon]; empty when no route was found, which is asked again after ROUTE_RETRY_DAYS."""
+    __tablename__ = "rail_routes"
+
+    from_code = Column(String, primary_key=True)
+    to_code = Column(String, primary_key=True)
+    line = Column(String)
+    km = Column(Float)
+    fetched_at = Column(DateTime, nullable=False)
+
 class RakeTrip(Base):
     """One movement of a rake, from FOIS "Get RR" (source "rr") or the Rakes Received report
     ("received"). rake_trips.py describes how rows are read; trip_key identifies a trip."""
@@ -343,6 +366,18 @@ COMMODITY_MAPPINGS_FILE = data_path("commodity_mappings.txt")
 
 station_mappings = load_mappings(STATION_MAPPINGS_FILE)
 commodity_mappings = load_mappings(COMMODITY_MAPPINGS_FILE)
+
+# Station positions set by hand ("CODE = lat, lon"), for stations OpenStreetMap places wrongly or lacks
+STATION_COORDS_FILE = data_path("station_coords.txt")
+
+def load_station_coords():
+    try:
+        with open(STATION_COORDS_FILE, encoding="utf-8") as f:
+            return rail_routes.parse_coords(f.read())
+    except FileNotFoundError:
+        return {}
+
+station_coords = load_station_coords()
 
 def get_station_display_name(station_code):
     if not station_code:
@@ -444,6 +479,53 @@ def missing_station_codes(rakes, session):
     return sorted(code for code in codes if code not in station_mappings and code not in looked_up)
 
 MAX_STATION_NAME = 80
+
+ROUTE_RETRY_DAYS = 7  # A station or route not found is looked up again after this many days
+
+def _still_fresh(row):
+    """Whether a saved lookup is still used: found ones always, not-found ones for ROUTE_RETRY_DAYS."""
+    found = row.lat is not None if isinstance(row, StationPosition) else row.line is not None
+    return found or row.fetched_at > datetime.now(IST).replace(tzinfo=None) - timedelta(days=ROUTE_RETRY_DAYS)
+
+def station_position(session, code, fetch=None):
+    """(lat, lon) of a station for the route map, or None. Hand-set positions first, then the saved
+    lookup, then OpenStreetMap. A lookup that failed (service down) isn't saved, so it's tried again."""
+    code = (code or "").strip().upper()
+    if not code:
+        return None
+    if code in station_coords:
+        return station_coords[code]
+    row = session.get(StationPosition, code)
+    if row is not None and _still_fresh(row):
+        return (row.lat, row.lon) if row.lat is not None else None
+    name = get_station_display_name(code)
+    try:
+        found = rail_routes.find_station(code, name if name != code else "", fetch=fetch or rail_routes.fetch_json)
+    except rail_routes.LookupFailed:
+        return None
+    row = row or StationPosition(code=code)
+    row.lat, row.lon = found if found else (None, None)
+    row.fetched_at = datetime.now(IST).replace(tzinfo=None)
+    session.merge(row)
+    session.commit()
+    return found
+
+def cached_route(session, from_code, to_code, start, end, fetch=None):
+    """The track from start to end as [(lat, lon), ...], saved per pair of station codes, or None."""
+    row = session.get(RailRoute, (from_code, to_code))
+    if row is not None and _still_fresh(row):
+        return [tuple(point) for point in json.loads(row.line)] if row.line else None
+    try:
+        line = rail_routes.find_route(start, end, fetch=fetch or rail_routes.fetch_json)
+    except rail_routes.LookupFailed:
+        return None
+    row = row or RailRoute(from_code=from_code, to_code=to_code)
+    row.line = json.dumps(line) if line else None
+    row.km = rail_routes.line_km(line) if line else None
+    row.fetched_at = datetime.now(IST).replace(tzinfo=None)
+    session.merge(row)
+    session.commit()
+    return line
 
 def distance_left_km(rake, distances):
     """Km left for a rake using {(station, yard): km}, or None if it isn't known."""
@@ -3227,8 +3309,9 @@ def manage_commodity_config():
 @app.route("/config/reload", methods=["POST"])
 def reload_config():
     """Reload configuration files"""
-    global station_mappings, commodity_mappings
+    global station_mappings, commodity_mappings, station_coords
     station_mappings = load_mappings(STATION_MAPPINGS_FILE)
+    station_coords = load_station_coords()
     commodity_mappings = load_mappings(COMMODITY_MAPPINGS_FILE)
     return jsonify({
         "success": True, 
