@@ -1,0 +1,20 @@
+# Station positions for the rake route map, used instead of looking the station up on OpenStreetMap
+# Format: CODE = latitude, longitude
+# Add a line for any station the map can't find or places wrongly ("Not found on the map: CODE").
+# Then reload the configuration files, or restart the app.
+#
+# Plant yards are private sidings OpenStreetMap doesn't name, so each is set to a point on the
+# track next to it (from OpenStreetMap, 2026-12-22).
+
+# Bhilai Steel Plant: Bhilai Marshalling Yard
+BSPC = 21.2173981, 81.4627354
+# Bokaro Steel Plant: Bokaro Steel City station
+BSCS = 23.6579595, 86.0839161
+# Durgapur Steel Plant: Durgapur station
+DSEY = 23.4948620, 87.3181832
+# IISCO Steel Plant, Burnpur: Burnpur station
+IISD = 23.6727483, 86.9394551
+BCME = 23.6727483, 86.9394551
+# Rourkela Steel Plant: Rourkela Junction
+HSPG = 22.2277166, 84.8631585
+NHSB = 22.2277166, 84.8631585

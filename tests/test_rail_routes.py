@@ -69,3 +69,31 @@ def test_find_station_raises_when_nominatim_fails():
         raise rr.LookupFailed("down")
     with pytest.raises(rr.LookupFailed):
         rr.find_station("KETI", "KEOTI", fetch=fake)
+
+
+def test_find_station_retries_with_short_forms_spelled_out():
+    asked = []
+
+    def fake(url, data=None, timeout=10):
+        if "overpass" in url:
+            return {"elements": []}
+        asked.append(url)
+        if "BOBBILI+JUNCTION" in url:
+            return [{"category": "railway", "type": "station", "name": "Bobbili Junction", "lat": "18.57", "lon": "83.34"}]
+        return []
+    assert rr.find_station("VBL", "BOBBILI JN", fetch=fake) == (18.57, 83.34)
+    assert len(asked) == 2 and "BOBBILI+JN+railway" in asked[0]
+
+
+def test_overpass_skipped_for_a_while_after_it_fails(monkeypatch):
+    monkeypatch.setattr(rr, "_overpass_down_until", 0.0)
+    overpass_calls = []
+
+    def fake(url, data=None, timeout=10):
+        if "overpass" in url:
+            overpass_calls.append(url)
+            raise rr.LookupFailed("busy")
+        return [{"category": "railway", "type": "station", "name": "Keoti", "lat": "20.2", "lon": "81.08"}]
+    rr.find_station("KETI", "KEOTI", fetch=fake)
+    rr.find_station("ROU", "ROURKELA", fetch=fake)
+    assert len(overpass_calls) == 1

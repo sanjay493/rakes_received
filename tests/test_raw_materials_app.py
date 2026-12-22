@@ -481,3 +481,46 @@ def test_route_at_destination_needs_no_router(client, monkeypatch):
     send(client, rake("R1", src="HSPG", at="HSPG"))
     data = route_of_first(client).get_json()
     assert data["km_left"] == 0 and data["line"] == [[22.0, 85.0]]
+
+
+def test_rake_id_opens_route_map(client):
+    send(client, rake("R1"))
+    page = client.get("/raw_materials").get_data(as_text=True)
+    anchor = rakes_app.raw_material_data()["rakes"][0].anchor
+    assert f'class="rm-route" data-rake="{anchor}">R1</button>' in page
+    assert 'id="rm-map-dialog"' in page
+    assert '<script src="https://unpkg.com/leaflet' not in page and '<link rel="stylesheet" href="https://unpkg.com/leaflet' not in page
+
+
+def test_route_with_only_current_station_has_no_km(client, monkeypatch):
+    def fetch(url, data=None, timeout=10):
+        if "BARSUA" in url or "ROURKELA" in url:
+            return []
+        return fake_fetch(url, data=data, timeout=timeout)
+    monkeypatch.setattr(rakes_app, "route_fetch", fetch)
+    send(client, rake("R1"))
+    data = route_of_first(client).get_json()
+    assert data["rake_pos"] == [22.02, 84.5] and data["km_left"] is None and data["km_done"] is None
+    assert data["split"] is None and data["missing"] == ["BSUA", "HSPG"]
+
+
+def test_route_from_current_station_when_source_not_found(client, monkeypatch):
+    asked = []
+    def fetch(url, data=None, timeout=10):
+        if "brouter" in url:
+            asked.append(url)
+            return {"features": [{"geometry": {"coordinates": [[84.5, 22.0], [85.0, 22.0]]}}]}
+        if "BARSUA" in url:
+            return []
+        return fake_fetch(url, data=data, timeout=timeout)
+    monkeypatch.setattr(rakes_app, "route_fetch", fetch)
+    send(client, rake("R1"))
+    data = route_of_first(client).get_json()
+    assert data["approximate"] is False and asked and "84.500000,22.020000" in asked[0]
+    assert data["split"] == 0 and data["km_done"] is None and data["km_left"] == pytest.approx(51.6, abs=1)
+
+
+def test_route_map_dialog_comes_before_its_script(client):
+    send(client, rake("R1"))
+    page = client.get("/raw_materials").get_data(as_text=True)
+    assert page.index('id="rm-map-dialog"') < page.index('getElementById("rm-map-dialog")')

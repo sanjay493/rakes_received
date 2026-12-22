@@ -78,6 +78,15 @@
         .rm-rakes tr.rm-rake.rm-stabled { background: #fef3f2; }
         .rm-rakes tr.rm-entry td { border: 1px solid #e4e7eb; border-top: 0; border-radius: 0 0 6px 6px; padding: 4px 10px; }
     }
+    .rm-route { background: none; border: none; padding: 0; font: inherit; color: #1f5fa8; text-decoration: underline; cursor: pointer; text-align: left; overflow-wrap: anywhere; }
+    .rm-map-dialog { width: min(1100px, 95vw); border: none; border-radius: 8px; padding: 12px 14px; }
+    .rm-map-dialog::backdrop { background: rgba(15, 23, 42, 0.45); }
+    .rm-map-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; color: #1f3a5f; }
+    .rm-map-head span { color: #52606d; font-size: 13px; }
+    .rm-map-close { border: none; background: #e8eef5; color: #1f3a5f; border-radius: 4px; padding: 2px 9px; font-size: 16px; cursor: pointer; }
+    .rm-map-dialog p, .rm-map-notes { margin: 6px 0; font-size: 13px; color: #52606d; }
+    .rm-map-notes { padding-left: 18px; color: #8a4b00; }
+    .rm-map { height: 70vh; border-radius: 6px; }
 </style>
 
 <div class="card">
@@ -191,6 +200,15 @@
 </div>
 {% endif %}
 {% if rakes %}
+<dialog id="rm-map-dialog" class="rm-map-dialog" aria-labelledby="rm-map-title">
+    <div class="rm-map-head">
+        <div><strong id="rm-map-title"></strong> <span id="rm-map-info"></span></div>
+        <button type="button" class="rm-map-close" aria-label="Close map">&#x2715;</button>
+    </div>
+    <p id="rm-map-status" role="status"></p>
+    <ul id="rm-map-notes" class="rm-map-notes"></ul>
+    <div id="rm-map" class="rm-map"></div>
+</dialog>
 <script>
     // "+ Add another" adds an empty line to its rake's form, for a mixed load.
     document.addEventListener("click", (event) => {
@@ -203,6 +221,118 @@
         form.querySelector(".rm-lines").append(line);
         name.focus();
     });
+
+    // Rake ID opens a map of the rake's route along the track, from /raw_materials/route.
+    // The map library is fetched only when the first map is opened.
+    const mapDialog = document.getElementById("rm-map-dialog");
+    const mapStatus = document.getElementById("rm-map-status");
+    let leafletReady = null, routeMap = null, routeLayers = null;
+
+    function loadLeaflet() {
+        if (!leafletReady) {
+            leafletReady = new Promise((resolve, reject) => {
+                const css = document.createElement("link");
+                css.rel = "stylesheet";
+                css.href = "https://unpkg.com/leaflet@1.9.4/dist/leaflet.css";
+                document.head.append(css);
+                const js = document.createElement("script");
+                js.src = "https://unpkg.com/leaflet@1.9.4/dist/leaflet.js";
+                js.onload = resolve;
+                js.onerror = () => { leafletReady = null; reject(new Error("The map could not be loaded. Check the internet connection.")); };
+                document.head.append(js);
+            });
+        }
+        return leafletReady;
+    }
+
+    function textTip(text) {  // Tooltips as text, never as HTML
+        const span = document.createElement("span");
+        span.textContent = text;
+        return span;
+    }
+
+    function drawRoute(data) {
+        if (!routeMap) {
+            routeMap = L.map("rm-map");
+            const base = L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+                {maxZoom: 19, attribution: "&copy; OpenStreetMap contributors"}).addTo(routeMap);
+            const rails = L.tileLayer("https://{s}.tiles.openrailwaymap.org/standard/{z}/{x}/{y}.png",
+                {maxZoom: 19, subdomains: "abc", attribution: "OpenRailwayMap"}).addTo(routeMap);
+            L.control.layers({"Map": base}, {"Railway lines": rails}).addTo(routeMap);
+            routeLayers = L.layerGroup().addTo(routeMap);
+        }
+        routeLayers.clearLayers();
+        routeMap.invalidateSize();
+
+        const colour = data.approximate ? "#8a8a8a" : "#1f3a5f";
+        const line = data.line;
+        if (line.length > 1) {
+            if (data.split === null || data.approximate) {
+                L.polyline(line, {color: colour, weight: 4, dashArray: "6 6"}).addTo(routeLayers);
+            } else {
+                L.polyline(line.slice(0, data.split + 1), {color: colour, weight: 4}).addTo(routeLayers);
+                L.polyline(line.slice(data.split), {color: colour, weight: 4, dashArray: "6 6"}).addTo(routeLayers);
+            }
+        }
+        const points = line.slice();
+        for (const key of ["source", "destination"]) {
+            const station = data.stations[key];
+            if (!station.pos) continue;
+            points.push(station.pos);
+            L.circleMarker(station.pos, {radius: 6, color: "#1f3a5f", fillColor: "white", fillOpacity: 1, weight: 2})
+                .bindTooltip(textTip((key === "source" ? "From " : "To ") + station.label)).addTo(routeLayers);
+        }
+        if (data.rake_pos) {
+            points.push(data.rake_pos);
+            const left = data.km_left === null ? "" : ` \u00b7 ${data.km_left} km left`;
+            L.circleMarker(data.rake_pos, {radius: 9, color: "#7f1d1d", fillColor: "#dc2626", fillOpacity: 0.95, weight: 2})
+                .bindTooltip(textTip(data.stations.current.label + left), {permanent: true, direction: "top", offset: [0, -8]})
+                .addTo(routeLayers);
+        }
+        if (points.length > 1) routeMap.fitBounds(points, {padding: [30, 30]});
+        else if (points.length === 1) routeMap.setView(points[0], 11);
+        else routeMap.setView([22.5, 82.5], 5);
+
+        const km = [];
+        if (data.km_done !== null) km.push(`${data.km_done} km done`);
+        if (data.km_left !== null) km.push(`${data.km_left} km left`);
+        if (data.rbs_km_left !== null) km.push(`RBS: ${data.rbs_km_left} km left`);
+        mapStatus.textContent = points.length ? km.join(" \u00b7 ") : "None of this rake's stations could be placed on the map.";
+        const notes = data.notes.slice();
+        if (data.missing.length) notes.push("Not found on the map: " + data.missing.join(", "));
+        for (const note of notes) {
+            const item = document.createElement("li");
+            item.textContent = note;
+            document.getElementById("rm-map-notes").append(item);
+        }
+    }
+
+    async function openRoute(button) {
+        document.getElementById("rm-map-title").textContent = button.textContent;
+        document.getElementById("rm-map-info").textContent = "";
+        document.getElementById("rm-map-notes").replaceChildren();
+        mapStatus.textContent = "Finding route\u2026";
+        if (routeLayers) routeLayers.clearLayers();
+        mapDialog.showModal();
+        try {
+            const [reply] = await Promise.all([
+                fetch("{{ url_for('raw_material_route') }}?rake=" + encodeURIComponent(button.dataset.rake)),
+                loadLeaflet(),
+            ]);
+            const data = await reply.json();
+            if (!reply.ok) throw new Error(data.error || "The route could not be found.");
+            document.getElementById("rm-map-info").textContent = data.info;
+            drawRoute(data);
+        } catch (error) {
+            mapStatus.textContent = error.message;
+        }
+    }
+
+    document.addEventListener("click", (event) => {
+        const button = event.target.closest(".rm-route");
+        if (button) openRoute(button);
+    });
+    mapDialog.querySelector(".rm-map-close").addEventListener("click", () => mapDialog.close());
 </script>
 {% elif imported_at %}
 <div class="card">{% if missing_only %}Every rake here has its sub-commodity entered.{% else %}No loaded ore or coal rakes in this list.{% endif %}</div>
@@ -235,7 +365,7 @@
                 <td data-label="Time lapsed" class="num"{% if rake.lapsed_hrs is not none %} title="{{ (rake.lapsed_hrs // 24)|int }} d {{ (rake.lapsed_hrs % 24)|round|int }} h since loading"{% endif %}>{{ rake.lapsed_hrs if rake.lapsed_hrs is not none else '—' }}</td>
                 <td data-label="Km left" class="num">{{ rake.distance_km|round|int if rake.distance_km is not none else '—' }}{% if rake.left_pct is not none %} <span class="rm-pct">({{ rake.left_pct }}%)</span>{% endif %}</td>
                 <td data-label="Status">{{ rake.stts_code or '' }}{% if rake.stabled %} <span class="rm-warn">(stabled)</span>{% endif %}</td>
-                <td data-label="Rake ID">{{ rake.rake_id or '—' }}</td>
+                <td data-label="Rake ID">{% if rake.rake_id %}<button type="button" title="Show route map" class="rm-route" data-rake="{{ rake.anchor }}">{{ rake.rake_id }}</button>{% else %}—{% endif %}</td>
             </tr>
             {% if rake.can_enter %}
             {% set retry = failed if failed and failed.anchor == rake.anchor and failed.table == table else None %}

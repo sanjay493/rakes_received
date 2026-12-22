@@ -2001,26 +2001,30 @@ def rake_route(session, rake):
     destination = route_station(session, rake.sttn_to, missing)
     start, now, end = (tuple(s["pos"]) if s["pos"] else None for s in (source, current, destination))
 
+    # The track from the source, or from where the rake is now when the source can't be placed
+    begin, begin_code = (start, source["code"]) if start else (now, current["code"])
     line, approximate = None, False
-    if start and end:
-        if source["code"] == destination["code"] or start == end:
+    if begin and end:
+        if begin_code == destination["code"] or begin == end:
             line = [end]
         else:
-            line = cached_route(session, source["code"], destination["code"], start, end, fetch=route_fetch)
+            line = cached_route(session, begin_code, destination["code"], begin, end, fetch=route_fetch)
     if not line:
         line, approximate = [p for p in (start, now, end) if p], True
         notes.append("Approximate line \u2014 track route not found")
 
-    split = rake_pos = km_done = km_left = None
-    if now and line:
-        if current["code"] == destination["code"]:
-            split, rake_pos, km_done, km_left = len(line) - 1, line[-1], rail_routes.line_km(line), 0
-        else:
-            spot = rail_routes.snap(line, now)
-            split, rake_pos, km_done, km_left = spot["index"], spot["point"], spot["km_before"], spot["km_after"]
-            if spot["off_km"] > OFF_ROUTE_KM:
-                rake_pos = now
-                notes.append(f"Rake may be on a different route (more than {OFF_ROUTE_KM} km from the track route).")
+    split = km_done = km_left = None
+    rake_pos = now
+    if now and current["code"] == destination["code"] and end:
+        split, rake_pos, km_done, km_left = len(line) - 1, line[-1], rail_routes.line_km(line), 0
+    elif now and len(line) > 1:
+        spot = rail_routes.snap(line, now)
+        split, rake_pos, km_done, km_left = spot["index"], spot["point"], spot["km_before"], spot["km_after"]
+        if spot["off_km"] > OFF_ROUTE_KM:
+            rake_pos = now
+            notes.append(f"Rake may be on a different route (more than {OFF_ROUTE_KM} km from the track route).")
+    if not start:
+        km_done = None  # Without the source, the km already travelled isn't known
 
     rbs_km = rake.distance_km
     if not approximate and km_left is not None and rbs_km and abs(km_left - rbs_km) > RBS_MISMATCH * rbs_km:

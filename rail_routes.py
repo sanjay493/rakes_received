@@ -18,6 +18,8 @@ BROUTER_URL = "https://brouter.de/brouter?"
 STATION_TYPES = ("station", "halt")
 
 _last_nominatim = 0.0  # Nominatim allows one request a second
+OVERPASS_REST_SECONDS = 600  # After Overpass fails, it is left alone this long (the public servers are often busy)
+_overpass_down_until = 0.0
 
 
 class LookupFailed(Exception):
@@ -87,7 +89,7 @@ def fetch_json(url, data=None, timeout=10):
 
 def _overpass_station(code, fetch):
     query = f'[out:json][timeout:8];nwr["railway"~"station|halt"]["ref"="{code}"](6,68,37,98);out center 1;'
-    answer = fetch(OVERPASS_URL, data=urllib.parse.urlencode({"data": query}).encode(), timeout=10)
+    answer = fetch(OVERPASS_URL, data=urllib.parse.urlencode({"data": query}).encode(), timeout=5)
     for element in (answer or {}).get("elements", []) if isinstance(answer, dict) else []:
         where = element.get("center") or element
         if "lat" in where and "lon" in where:
@@ -106,19 +108,33 @@ def _nominatim_wait():
 def find_station(code, name, fetch=fetch_json):
     """(lat, lon) of a station, or None if OpenStreetMap doesn't have it. Raises LookupFailed when
     Nominatim couldn't be asked, so the caller knows not to remember it as missing."""
+    global _overpass_down_until
     code = code.strip().upper()
-    if code.isalnum():  # Only plain codes go into the Overpass query
+    if code.isalnum() and time.monotonic() >= _overpass_down_until:  # Only plain codes go into the query
         try:
             found = _overpass_station(code, fetch)
             if found:
                 return found
         except LookupFailed:
-            pass  # Overpass is often busy; Nominatim is the main lookup
-    _nominatim_wait()
-    query = urllib.parse.urlencode({"q": f"{name or code} railway station", "countrycodes": "in",
-                                    "format": "jsonv2", "extratags": 1, "limit": 5})
-    answer = fetch(NOMINATIM_URL + query, data=None, timeout=10)
-    return pick_station(code, name or code, answer if isinstance(answer, list) else [])
+            _overpass_down_until = time.monotonic() + OVERPASS_REST_SECONDS  # Nominatim is the main lookup
+    name = name or code
+    for search in dict.fromkeys([name, spelled_out(name)]):  # The name as FOIS writes it, then spelled out
+        _nominatim_wait()
+        query = urllib.parse.urlencode({"q": f"{search} railway station", "countrycodes": "in",
+                                        "format": "jsonv2", "extratags": 1, "limit": 5})
+        answer = fetch(NOMINATIM_URL + query, data=None, timeout=10)
+        found = pick_station(code, search, answer if isinstance(answer, list) else [])
+        if found:
+            return found
+    return None
+
+
+# Short forms in FOIS station names, as OpenStreetMap writes them
+SHORT_FORMS = {"JN": "JUNCTION", "RD": "ROAD", "HLT": "HALT", "NGR": "NAGAR", "CANT": "CANTONMENT"}
+
+
+def spelled_out(name):
+    return " ".join(SHORT_FORMS.get(word, word) for word in name.upper().replace(".", " ").split())
 
 
 def find_route(start, end, fetch=fetch_json):
