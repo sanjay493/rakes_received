@@ -75,7 +75,7 @@ def gpwis_indents(rows):
 def allotted_indents(rows):
     """The indents with a rake allotment, as (from, to, number, date). FOIS marks some numbers with a *."""
     return {
-        (row[ALLOT_FROM], row[ALLOT_TO], row[ALLOT_NO].replace("*", ""), demand_date(row[ALLOT_DATE]))
+        (row[ALLOT_FROM], row[ALLOT_TO], row[ALLOT_NO].replace("*", "").strip(), demand_date(row[ALLOT_DATE]))
         for row in rows
     }
 
