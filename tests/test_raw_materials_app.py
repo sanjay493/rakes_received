@@ -591,10 +591,83 @@ def save_rbs(start, end, path):
     assert reply.status_code == 200
 
 
-def test_inbound_send_asks_for_source_to_current_station_of_raw_material_rakes(client):
-    result = send(client, rake())
-    assert result["missing_distances"] == [{"from": "BSUA", "to": "DMTO"}, {"from": "BSUA", "to": "HSPG"},
-                                           {"from": "DMTO", "to": "HSPG"}]
+def pairs(*codes):
+    return [{"from": pair[:4], "to": pair[5:]} for pair in codes]
+
+
+def still_missing(client):
+    reply = client.get("/api/missing_distances", headers=AUTH)
+    assert reply.status_code == 200
+    return reply.get_json()["missing_distances"]
+
+
+ON_ROUTE = [("BSUA", 0), ("XMID", 21.3), ("DMTO", 41.7), ("HSPG", 96.9)]
+OFF_ROUTE = [("BSUA", 0), ("XMID", 21.3), ("HSPG", 80.0)]
+
+
+def test_inbound_send_asks_for_the_source_to_plant_route_first(client):
+    assert send(client, rake())["missing_distances"] == pairs("BSUA-HSPG")
+
+
+def test_rake_on_the_saved_route_needs_no_more_lookups(client):
+    send(client, rake())
+    save_rbs("BSUA", "HSPG", ON_ROUTE)
+    assert still_missing(client) == []
+    assert send(client, rake(at="XMID"))["missing_distances"] == []  # Nor when it moves along it
+    listed_rake, = rakes_app.raw_material_data()["rakes"]
+    assert (listed_rake.distance_km, listed_rake.left_pct) == (75.6, 78)
+
+
+def test_rake_off_the_saved_route_needs_both_parts(client):
+    send(client, rake())
+    save_rbs("BSUA", "HSPG", OFF_ROUTE)
+    assert still_missing(client) == pairs("BSUA-DMTO", "DMTO-HSPG")
+    assert send(client, rake())["missing_distances"] == pairs("BSUA-DMTO", "DMTO-HSPG")
+    assert rakes_app.raw_material_data()["rakes"][0].distance_km is None  # Not guessed
+
+
+def test_both_parts_are_asked_when_the_source_to_plant_lookup_failed_or_is_unknown(client):
+    send(client, rake())
+    assert still_missing(client) == pairs("BSUA-DMTO", "DMTO-HSPG")  # The failed one waits for the next send
+    client.post("/api/distances", headers=AUTH, json={"distances": [{"from": "BSUA", "to": "HSPG", "km": None}]})
+    assert send(client, rake())["missing_distances"] == pairs("BSUA-DMTO", "DMTO-HSPG")
+
+
+def test_a_saved_route_serves_only_its_own_siding(client):
+    save_rbs("BSUA", "HSPG", ON_ROUTE)
+    assert send(client, rake(dest="NHSB"))["missing_distances"] == pairs("BSUA-NHSB")
+
+
+def test_a_route_from_another_source_answers_current_to_plant(client):
+    save_rbs("ZZZZ", "HSPG", [("ZZZZ", 0), ("DMTO", 10), ("HSPG", 65.2)])
+    save_rbs("BSUA", "HSPG", OFF_ROUTE)
+    result = send(client, rake(), rake("FIN", cmdt="FINISHED"))  # FIN isn't a raw material rake
+    assert result["missing_distances"] == pairs("BSUA-DMTO")
+    assert rakes_app.raw_material_data()["rakes"][0].distance_km == 55.2
+
+
+def test_a_saved_lookup_wins_over_the_km_from_a_route(client):
+    save_rbs("BSUA", "HSPG", ON_ROUTE)
+    save_rbs("DMTO", "HSPG", [("DMTO", 0), ("HSPG", 60)])
+    send(client, rake())
+    assert rakes_app.raw_material_data()["rakes"][0].distance_km == 60
+
+
+def test_missing_distances_needs_the_token_and_works_before_any_list(client):
+    assert client.get("/api/missing_distances").status_code == 401
+    assert still_missing(client) == []
+
+
+def test_route_map_is_cut_from_the_source_to_plant_route(client, monkeypatch):
+    monkeypatch.setattr(rakes_app, "station_coords", RBS_PLACES)
+    monkeypatch.setattr(rakes_app, "route_fetch", waypoint_fetch([]))
+    save_rbs("BSUA", "HSPG", ON_ROUTE)
+    send(client, rake())
+    data = route_of_first(client).get_json()
+    assert data["rbs"] is True and data["approximate"] is False and data["notes"] == []
+    assert data["line"] == [[22.0, 84.0], [22.3, 84.2], [22.0, 84.5], [22.0, 85.0]] and data["split"] == 2
+    assert (data["km_done"], data["km_left"], data["route_km"], data["rbs_km_left"]) == (41.7, 55.2, 96.9, 55.2)
+    assert [stop["km"] for stop in data["stops"]] == [0, 21.3, 41.7, 96.9]
 
 
 def test_distances_saved_before_routes_were_kept_are_asked_again_for_raw_material_rakes(client):
@@ -604,7 +677,9 @@ def test_distances_saved_before_routes_were_kept_are_asked_again_for_raw_materia
     session.commit()
     session.close()
     result = send(client, rake(), rake("FIN", cmdt="FINISHED", at="KKKK"))  # Not a raw material rake
-    assert result["missing_distances"] == [{"from": "BSUA", "to": "DMTO"}, {"from": "DMTO", "to": "HSPG"}]
+    assert result["missing_distances"] == pairs("BSUA-HSPG")
+    save_rbs("BSUA", "HSPG", OFF_ROUTE)
+    assert still_missing(client) == pairs("BSUA-DMTO", "DMTO-HSPG")
 
 
 def test_distance_import_keeps_the_rbs_route(client):

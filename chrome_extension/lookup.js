@@ -1,6 +1,7 @@
 const RBS_URL = "https://rbs.indianrail.gov.in/ShortPath/ShortPathServlet";
 const FOIS_STATION_URL = "https://fois.indianrail.gov.in/FOISWebPortal/FWP_SttnHelp";
 const DISTANCES_URL = "http://127.0.0.1:5000/api/distances";
+const MISSING_URL = "http://127.0.0.1:5000/api/missing_distances";
 const STATIONS_URL = "http://127.0.0.1:5000/api/station_names";
 const INBOUND_PAGE = "http://127.0.0.1:5000/inbound";
 
@@ -125,6 +126,19 @@ async function saveStations(stations, token) {
   if (stations.length) await post(STATIONS_URL, { stations }, token);
 }
 
+// The pairs still needed now that the first ones are saved: those of rakes that turned out to be
+// off their source-to-plant route. Pairs already tried in this send are left for the next one.
+async function stillMissing(tried, token) {
+  const response = await fetch(MISSING_URL, {
+    credentials: "omit",
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!response.ok) throw new Error(`The dashboard returned ${response.status}`);
+  const done = new Set(tried.map((pair) => `${pair.from} ${pair.to}`));
+  const { missing_distances: missing } = await response.json();
+  return missing.filter((pair) => !done.has(`${pair.from} ${pair.to}`));
+}
+
 function showStatus(message, kind = "") {
   const status = document.getElementById("status");
   status.textContent = message;
@@ -203,12 +217,19 @@ async function run() {
     }
 
     if (pendingDistances.length) {
-      const distances = await lookUpAll(pendingDistances, {
+      const steps = {
         describe: (pair) => `distance from ${pair.from} to ${pair.to}`,
         lookUpOne: lookUp,
         isUnknown: (result) => result.km === null,
         saveAll: (results) => save(results, apiToken),
-      });
+      };
+      const distances = await lookUpAll(pendingDistances, steps);
+      const more = await stillMissing(pendingDistances, apiToken);
+      if (more.length) {
+        await chrome.storage.local.set({ pendingDistances: more }); // So reloading the tab carries on from here
+        const second = await lookUpAll(more, steps);
+        for (const key of Object.keys(distances)) distances[key] += second[key];
+      }
       await chrome.storage.local.remove("pendingDistances");
       anyFailed ||= distances.failed > 0;
       messages.push(

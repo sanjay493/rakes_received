@@ -86,7 +86,7 @@ def require_login():
     # The import endpoints check API_TOKEN themselves.
     if not APP_PASSWORD or request.endpoint in (
         "healthz", "import_rakes", "import_inbound", "import_odr", "import_distances", "import_station_names",
-        "rake_ids", "import_rake_trips",
+        "missing_distances", "rake_ids", "import_rake_trips",
     ):
         return None
 
@@ -473,32 +473,78 @@ def station_code(value):
     code = (value or "").strip().upper() if isinstance(value, str) else ""
     return code if re.fullmatch(r"[A-Z0-9]{1,4}", code) else None
 
-def rbs_route_pairs(source, current, yard):
-    """The RBS lookups that make up a rake's route on the map: source to where it is now and on to its yard,
-    or source to yard when it is at either end."""
-    if current in (source, yard):
-        return [(source, yard)]
-    return [(source, current), (current, yard)]
+class RbsLookups:
+    """The saved RBS lookups. A route to a yard also answers for every station on it: the rest of a shortest
+    route is the shortest route from there."""
 
-def missing_distance_pairs(rakes, session):
-    """Station pairs for rakes going to the plants or agents to look up on RBS: from where each rake is now
-    to its yard, and for Raw Material Status rakes also from their source to the yard (for the share left)
-    and to where the rake is now (for its route map). Pairs looked up before, never again, except a route
-    pair of a Raw Material Status rake saved before RBS's routes were kept."""
-    known = {(row.from_code, row.to_code): row for row in session.query(RailDistance).all()}
+    def __init__(self, session):
+        self.saved = {
+            (start, end): (km, path) for start, end, km, path in
+            session.query(RailDistance.from_code, RailDistance.to_code, RailDistance.km, RailDistance.path)
+        }
+        self._on_route = {}  # (station, yard) -> (a saved route to the yard, the station's place on it)
+        for (_, end), (_, saved_path) in self.saved.items():
+            if saved_path and end in INBOUND_DESTINATIONS:
+                path = json.loads(saved_path)
+                for place in range(len(path) - 2, -1, -1):
+                    self._on_route.setdefault((path[place][0], end), (path, place))
+        # {(from, to): km}; a direct lookup wins over the km worked out from a route
+        self.km = {pair: round(path[-1][1] - path[place][1], 2) for pair, (path, place) in self._on_route.items()}
+        self.km.update({pair: km for pair, (km, _) in self.saved.items() if km is not None})
+
+    def needs(self, pair):
+        """Whether a pair must be looked up to have its route: never looked up, or saved before routes were
+        kept. One RBS doesn't know is never looked up again."""
+        km, path = self.saved.get(pair, (None, None))
+        return all(pair) and pair[0] != pair[1] and (pair not in self.saved or (km is not None and not path))
+
+    def path(self, start, end):
+        """RBS's route from start to end as [[code, cumulative km], ...], or None."""
+        saved_path = self.saved.get((start, end), (None, None))[1]
+        if saved_path:
+            return json.loads(saved_path)
+        path, place = self._on_route.get((start, end), (None, 0))
+        return path and [[code, round(km - path[place][1], 2)] for code, km in path[place:]]
+
+    def parts(self, source, current, yard):
+        """RBS's route of a rake as (source to where it is now, on to its yard), or None if not known. The
+        first is None at the source and the second at the yard. When the rake is on the source-to-yard
+        route, that one route gives both."""
+        if current in (source, yard):
+            whole = self.path(source, yard)
+            return whole and ((None, whole) if current == source else (whole, None))
+        done, left = self.path(source, current), self.path(current, yard)
+        if done and left:
+            return done, left
+        whole = self.path(source, yard) or []
+        place = next((i for i in range(len(whole) - 2, 0, -1) if whole[i][0] == current), None)
+        if place is None:
+            return None
+        return whole[:place + 1], left or [[code, round(km - whole[place][1], 2)] for code, km in whole[place:]]
+
+def missing_distance_pairs(rakes, session, routes_first=True):
+    """Station pairs for rakes going to the plants or agents to look up on RBS. For a Raw Material Status
+    rake that is its source to its yard, then, only if the rake turns out to be off that route, its source
+    to where it is now and from there to the yard. For other rakes it is where they are now to the yard.
+    With routes_first, a rake whose source-to-yard route isn't known yet asks for that alone; without it
+    (once those were looked up), such a rake asks for the two parts instead."""
+    lookups = RbsLookups(session)
     pairs = set()
     for rake in rakes:
         source, current, yard = (station_code(v) for v in (rake.sttn_from, rake.crnt_locn, rake.sttn_to))
         if yard not in INBOUND_DESTINATIONS:
             continue
-        raw = raw_material_section(rake)
-        route = rbs_route_pairs(source, current, yard) if raw and source and current else []
-        for pair in {(current, yard), *([(source, yard)] if raw else []), *route}:
-            row = known.get(pair)
-            if not all(pair) or pair[0] == pair[1]:
+        if raw_material_section(rake) and source:
+            if routes_first and lookups.needs((source, yard)):
+                pairs.add((source, yard))
                 continue
-            if row is None or (pair in route and row.km is not None and row.path is None):
-                pairs.add(pair)
+            if current and current not in (source, yard) and not lookups.parts(source, current, yard):
+                if lookups.needs((source, current)):
+                    pairs.add((source, current))
+                if not lookups.path(current, yard) and lookups.needs((current, yard)):
+                    pairs.add((current, yard))
+        elif current and current != yard and (current, yard) not in lookups.saved and (current, yard) not in lookups.km:
+            pairs.add((current, yard))
     return sorted(pairs)
 
 def share_left_pct(rake, km_left, distances):
@@ -1101,6 +1147,26 @@ def import_odr():
     except ValueError as e:
         return jsonify(error=f"Could not read the table: {e}"), 400
     return jsonify(received=len(rows), inserted=inserted, indents=indent_count)
+
+@app.route("/api/missing_distances")
+def missing_distances():
+    """What the latest list still needs from RBS once the extension has looked up the pairs its send
+    returned: only then is it known which rakes are off their source-to-plant route."""
+    error = api_token_error()
+    if error:
+        return error
+
+    session = SessionDB()
+    try:
+        imported_at = session.query(func.max(InboundRake.imported_at)).scalar()
+        rakes = session.query(InboundRake).filter(
+            InboundRake.imported_at == imported_at,
+            func.upper(func.trim(InboundRake.sttn_to)).in_(list(INBOUND_DESTINATIONS)),
+        ).all()
+        missing = missing_distance_pairs(rakes, session, routes_first=False)
+    finally:
+        session.close()
+    return jsonify(missing_distances=[{"from": start, "to": end} for start, end in missing])
 
 MAX_RBS_STOPS = 2000
 
@@ -1781,12 +1847,12 @@ def inbound_data(destination, cnsg=""):
             ).order_by(InboundRake.id).all()
             if (rake.sttn_to or "").strip() and commodity_name(rake.cmdt) == SAIL_ONLY_COMMODITY
         ]
-        distances = {(d.from_code, d.to_code): d.km for d in session.query(RailDistance).all()}
+        lookups = RbsLookups(session)
     finally:
         session.close()
 
     for rake in rakes:
-        rake.distance_km = distance_left_km(rake, distances)
+        rake.distance_km = distance_left_km(rake, lookups.km)
         rake.commodity_name = commodity_name(rake.cmdt)
         rake.stabled = is_stabled(rake)
 
@@ -1800,8 +1866,8 @@ def inbound_data(destination, cnsg=""):
         ] + elsewhere),
         "sail_only_commodity": SAIL_ONLY_COMMODITY,
         "plants": PLANTS,  # Columns of the Rakes in Transit table
-        "distance_pairs": len(distances),
-        "distance_pairs_with_km": sum(km is not None for km in distances.values()),
+        "distance_pairs": len(lookups.saved),
+        "distance_pairs_with_km": sum(km is not None for km, _ in lookups.saved.values()),
         "rakes_with_distance": sum(rake.distance_km is not None for rake in rakes),
         "stabled_count": sum(rake.stabled for rake in rakes),
         "counts": counts,
@@ -1896,8 +1962,8 @@ def raw_material_data(plant="", missing_only=False, keep=""):
     try:
         imported_at, rakes = latest_raw_material_rakes(session)
         saved = session.query(RakeSubCommodity).order_by(RakeSubCommodity.line_no).all()
-        distances = {(d.from_code, d.to_code): d.km for d in session.query(RailDistance).all()}
-        now = datetime.now(IST).replace(tzinfo=None)
+        distances = RbsLookups(session).km
+        now =datetime.now(IST).replace(tzinfo=None)
         transit = raw_material_transit(session, rakes, now.date())
     finally:
         session.close()
@@ -2071,11 +2137,6 @@ def saved_position(session, code):
     row = session.get(StationPosition, code)
     return (row.lat, row.lon) if row is not None and row.lat is not None else None
 
-def saved_rbs_path(session, start, end):
-    """RBS's route from start to end as [[code, cumulative km], ...], if the extension saved it."""
-    row = session.get(RailDistance, (start, end)) if start and end else None
-    return json.loads(row.path) if row is not None and row.path else None
-
 def rbs_part(session, path, placed, km_before):
     """One part of a rake's RBS route on the map: (line, approximate, stops). The track is routed through
     RBS's stations that can be placed; when it can't be found the line runs straight from station to station.
@@ -2107,17 +2168,11 @@ def rbs_route(session, source, current, destination):
     codes = [s["code"] for s in (source, current, destination)]
     if not all(codes):
         return None
-    pairs = rbs_route_pairs(*codes)
-    paths = [saved_rbs_path(session, *pair) for pair in pairs]
-    if not all(paths):
+    parts = RbsLookups(session).parts(*codes)
+    if not parts:
         return None
+    done_path, left_path = parts
     placed = {s["code"]: s["pos"] for s in (source, current, destination) if s["pos"]}
-    if len(pairs) == 2:
-        done_path, left_path = paths
-    elif current["code"] == source["code"]:
-        done_path, left_path = None, paths[0]
-    else:
-        done_path, left_path = paths[0], None
     km_done = done_path[-1][1] if done_path else 0
     km_left = left_path[-1][1] if left_path else 0
     done_line, done_rough, done_stops = rbs_part(session, done_path, placed, 0) if done_path else ([], False, [])
