@@ -23,7 +23,11 @@ import indents as indent_rules
 import raw_materials as raw_rules
 import rake_trips as trip_rules
 import rail_routes
+import fois_reports
+import rake_position
+import rake_position_exports
 import json
+import threading
 
 # ------------------ APP SETUP ------------------
 
@@ -199,6 +203,14 @@ class OdrIndent(Base):
     supplied_units = Column(Integer)
     supplied_time = Column(String)
     demand_id = Column(String)
+
+class RakePositionData(Base):
+    """The three FOIS reports of the last complete refresh, as JSON {report: rows}. Only one row is kept."""
+    __tablename__ = "rake_position_data"
+
+    id = Column(Integer, primary_key=True)
+    fetched_at = Column(DateTime, nullable=False)
+    reports = Column(String, nullable=False)
 
 class RakeSubCommodity(Base):
     """A sub-commodity typed in on the Raw Material Status page: one line of one loaded trip, which is
@@ -2524,6 +2536,74 @@ def indents_data(party="sail"):
         "all": shown,
     }
 
+# The refresh runs in a thread, as FOIS can take minutes. One worker process serves the app, so its state
+# can live here; the lock keeps two clicks from starting two.
+position_refresh = {"running": False, "step": "", "error": ""}
+position_lock = threading.Lock()
+
+def refresh_position():
+    """Download the three reports and keep them as the latest set; a failure leaves the last set as it was."""
+    error = ""
+    try:
+        now = datetime.now(IST).replace(tzinfo=None)
+        reports = fois_reports.fetch_all(now.date(), lambda step: position_refresh.update(step=step))
+        session = SessionDB()
+        try:
+            session.merge(RakePositionData(
+                id=1, fetched_at=datetime.now(IST).replace(tzinfo=None), reports=json.dumps(reports)))
+            session.commit()
+        finally:
+            session.close()
+    except fois_reports.FoisError as e:
+        error = str(e)
+    except Exception as e:
+        app.logger.exception("Rake position refresh failed")
+        error = f"The refresh failed: {e}"
+    finally:
+        position_refresh.update(running=False, step="", error=error)
+
+@app.route("/indents/refresh", methods=["GET", "POST"])
+def rake_position_refresh():
+    """POST starts a refresh from FOIS; GET tells how it is going."""
+    if request.method == "GET":
+        return jsonify(position_refresh)
+    with position_lock:
+        if position_refresh["running"]:
+            return jsonify(position_refresh), 409
+        position_refresh.update(running=True, step="", error="")
+    threading.Thread(target=refresh_position, name="rake-position", daemon=True).start()
+    return jsonify(running=True), 202
+
+def rake_position_data():
+    """The rake position from the last refresh, or None before the first. Raises ValueError if the lists
+    file can't be read."""
+    session = SessionDB()
+    try:
+        stored = session.get(RakePositionData, 1)
+        if not stored:
+            return None
+        fetched_at, reports = stored.fetched_at, json.loads(stored.reports)
+    finally:
+        session.close()
+    lists = rake_position.load_lists(data_path("rake_position_lists.json"))
+    return {"fetched_at": fetched_at, **rake_position.build_position(reports, lists)}
+
+@app.route("/indents/position.<extension>")
+def rake_position_download(extension):
+    if extension not in ("xlsx", "pdf"):
+        return "Not found", 404
+    try:
+        position = rake_position_data()
+    except ValueError as e:
+        return str(e), 500
+    if not position:
+        return "Click Refresh from FOIS on the Pending Indents page first.", 404
+    build = rake_position_exports.build_excel if extension == "xlsx" else rake_position_exports.build_pdf
+    return send_file(
+        io.BytesIO(build(position)), as_attachment=True,
+        download_name=f"rake_position_{position['fetched_at'].strftime('%Y%m%d_%H%M')}.{extension}",
+    )
+
 @app.route("/indents", methods=["GET", "POST"])
 def pending_indents():
     """Show the latest ODR list of pending indents; a POST loads a downloaded ODR CSV file."""
@@ -2539,8 +2619,14 @@ def pending_indents():
             msg = f"Could not read the file: {e}"
         return redirect(url_for("pending_indents", msg=msg))
 
+    refresh = dict(position_refresh)
+    try:
+        position = rake_position_data()
+    except ValueError as e:
+        position, refresh["error"] = None, str(e)
     return render_template(
-        "indents.html", msg=request.args.get("msg", ""), **indents_data(request.args.get("party", "sail"))
+        "indents.html", msg=request.args.get("msg", ""), position=position, refresh=refresh,
+        **indents_data(request.args.get("party", "sail")),
     )
 
 def indents_download(build, extension, mimetype):

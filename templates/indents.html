@@ -32,6 +32,123 @@
 
 {% if msg %}<div class="in-msg">{{ msg }}</div>{% endif %}
 
+<style>
+    .rp-head { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; justify-content: space-between; }
+    .rp-head h2 { margin: 0; }
+    .rp-table { border-collapse: collapse; font-size: 14px; }
+    .rp-table.rp-wide { width: 100%; }
+    .rp-table th, .rp-table td { border: 1px solid #8a94a0; padding: 5px 8px; text-align: center; vertical-align: middle; }
+    .rp-table thead th { background: #ddebf7; color: #1f2933; }
+    .rp-table .rp-pending > * { background: #fff2cc; }
+    .rp-table .rp-total > * { font-weight: bold; }
+    .rp-table .rp-total.rp-first > * { border-top: 2px solid #1f2933; }
+    .rp-table .rp-sum { display: block; color: #b7410e; font-weight: bold; }
+    .rp-error { background: #fde8e6; border-left: 4px solid #b3261e; padding: 10px 14px; margin-top: 12px; }
+    .rp-error[hidden] { display: none; }
+</style>
+<div class="card">
+    <div class="rp-head">
+        <h2>Indent &amp; Allotment Position{% if position %} as on {{ position.fetched_at.strftime('%d-%m-%Y %H:%M') }} Hrs{% endif %}</h2>
+        <button type="button" class="btn-primary" id="rpRefresh">Refresh from FOIS</button>
+    </div>
+    <div class="in-note" id="rpStatus" role="status"></div>
+    <div class="rp-error" id="rpError" role="alert"{% if not refresh.error %} hidden{% endif %}>{{ refresh.error }}</div>
+    {% if position %}
+    <div class="in-box" style="margin-top: 12px; max-height: none;">
+    <table class="rp-table rp-wide">
+        <thead>
+            <tr>
+                <th>Station</th><th></th>
+                {% for column in position.columns %}<th>{{ column }}</th>{% endfor %}
+                <th>Total</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for row in position.rows %}
+            {% for kind, label in [('indents', 'Indents'), ('pending', 'Pending Allotment')] %}
+            <tr class="{% if kind == 'pending' %}rp-pending{% else %}rp-first{% endif %}{% if row.station == 'Total' %} rp-total{% endif %}">
+                {% if kind == 'indents' %}<th scope="rowgroup" rowspan="2">{{ row.station }}</th>{% endif %}
+                <td>{{ label }}</td>
+                {% for item in row[kind] %}
+                <td>{{ item.text }}{% if item.mixed %}<span class="rp-sum">Total: {{ item.count }}</span>{% endif %}</td>
+                {% endfor %}
+                <td><b>{{ row[kind ~ '_total'] }}</b></td>
+            </tr>
+            {% endfor %}
+            {% endfor %}
+        </tbody>
+    </table>
+    </div>
+    <table class="rp-table" style="margin-top: 14px;">
+        <thead><tr><th></th><th>SAIL</th><th>Others</th><th>Total</th></tr></thead>
+        <tbody>
+            {% for label, values in position.summary %}
+            <tr><th scope="row">{{ label }}</th>{% for value in values %}<td>{{ value }}</td>{% endfor %}</tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    <p class="in-note">{{ position.legend }}</p>
+    <p class="in-note">{{ position.note }}</p>
+    <div class="in-upload">
+        <a class="btn-primary" style="text-decoration: none; text-align: center;" href="/indents/position.xlsx">Download Excel</a>
+        <a class="btn-primary" style="text-decoration: none; text-align: center;" href="/indents/position.pdf">Download PDF</a>
+    </div>
+    {% else %}
+    <p>Click Refresh from FOIS to download the outstanding indents, GPWIS demand and rake allotments.</p>
+    {% endif %}
+</div>
+<script>
+(() => {
+    const button = document.getElementById("rpRefresh");
+    const status = document.getElementById("rpStatus");
+    const error = document.getElementById("rpError");
+
+    function finish(message) {
+        button.disabled = false;
+        status.textContent = "";
+        error.textContent = message;
+        error.hidden = !message;
+    }
+
+    async function follow() {
+        button.disabled = true;
+        error.hidden = true;
+        let misses = 0;
+        for (;;) {
+            try {
+                const response = await fetch("/indents/refresh");
+                if (!response.ok) throw new Error(`status ${response.status}`);
+                const state = await response.json();
+                misses = 0;
+                if (!state.running) {
+                    if (state.error) finish(state.error);
+                    else location.reload();
+                    return;
+                }
+                status.textContent = `Downloading from FOIS: ${state.step || "starting"}… This can take a few minutes when FOIS is busy.`;
+            } catch (problem) {
+                misses += 1;
+                if (misses === 5) return finish("Lost contact with the dashboard. Reload the page to see whether the refresh finished.");
+            }
+            await new Promise((resolve) => setTimeout(resolve, 1500));
+        }
+    }
+
+    button.addEventListener("click", async () => {
+        button.disabled = true;
+        try {
+            const response = await fetch("/indents/refresh", { method: "POST" });
+            // 409: a refresh is already running, so follow that one
+            if (!response.ok && response.status !== 409) throw new Error(`status ${response.status}`);
+        } catch (problem) {
+            return finish(`Could not start the refresh: ${problem.message}`);
+        }
+        follow();
+    });
+    {% if refresh.running %}follow();{% endif %}
+})();
+</script>
+
 {% if not imported_at %}
 <div class="card">
     <h2>Pending Indents</h2>

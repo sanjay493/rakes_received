@@ -1,0 +1,23 @@
+{
+  "stations": ["BYFS", "ISCG", "SOBK", "FOS", "SSMK", "PBSB", "HLSR", "IISM"],
+  "destinations": [
+    {"code": "BSCS", "sail": true},
+    {"code": "DSEY", "sail": true},
+    {"code": "NHSB", "sail": true},
+    {"code": "HSPG", "sail": true},
+    {"code": "IISD", "sail": true},
+    {"code": "BSPC", "sail": true},
+    {"code": "GFMK", "sail": false},
+    {"code": "MOMG", "sail": false},
+    {"code": "PMRN", "sail": false},
+    {"code": "SSPL", "sail": false}
+  ],
+  "wagon_types": [
+    {"name": "BOBSN", "codes": ["BOBSNM1", "BOBSN"], "pending": true},
+    {"name": "BOY", "codes": ["BOYEL", "BOY"], "pending": true},
+    {"name": "BOXN", "codes": ["BOXN", "BOXNEL", "BOXNHL", "BOXNHL25T"], "pending": true},
+    {"name": "BOXN GP", "codes": [], "pending": true},
+    {"name": "BOBSN GP", "codes": [], "pending": true},
+    {"name": "BOST", "codes": ["BOST"], "pending": true}
+  ]
+}
