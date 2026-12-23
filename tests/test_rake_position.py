@@ -58,6 +58,12 @@ def test_counts_indents_and_those_without_an_allotment():
         "Indents": [3, 0, 3], "Allotment Available": [1, 0, 1], "Allotment Pending": [2, 0, 2]}
 
 
+def test_starred_allotment_number_matches_as_downloaded():
+    page = html([allot(number="3 <font>*</font>")])
+    rows = fois.fetch_report("allot", TODAY, lambda name, form: page)
+    assert build([odr(number="3")], allot_rows=rows)["rows"][-1]["pending_total"] == 0
+
+
 def test_allotment_must_match_the_indent_date_and_destination():
     assert build([odr()], allot_rows=[allot(day="14-12-2026"), allot(to="DSEY")])["rows"][-1]["pending_total"] == 1
 
@@ -179,7 +185,7 @@ def bad(today, progress):
 
 def test_page_before_the_first_refresh_has_the_button(client):
     page = client.get("/indents").get_data(as_text=True)
-    assert "Refresh from FOIS" in page and "No ODR list has been received yet" in page
+    assert "Refresh from FOIS" in page and "Click Refresh from FOIS to download" in page
     assert client.get("/indents/position.xlsx").status_code == 404
 
 

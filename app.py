@@ -2497,7 +2497,7 @@ def stored_odr_row(row):
     return record
 
 def indents_data(party="sail"):
-    """The latest ODR list for the Pending Indents page and its reports. party chooses whose indents
+    """The latest ODR list for the pending-indents Excel and PDF reports. party chooses whose indents
     the full list shows: sail, others or all."""
     party = party if party in INDENT_PARTIES else "sail"
     session = SessionDB()
@@ -2606,7 +2606,7 @@ def rake_position_download(extension):
 
 @app.route("/indents", methods=["GET", "POST"])
 def pending_indents():
-    """Show the latest ODR list of pending indents; a POST loads a downloaded ODR CSV file."""
+    """Show the indent and allotment position; a POST loads a downloaded ODR CSV file."""
     if request.method == "POST":
         file = request.files.get("file")
         if not file or not file.filename.lower().endswith(".csv"):
@@ -2626,7 +2626,6 @@ def pending_indents():
         position, refresh["error"] = None, str(e)
     return render_template(
         "indents.html", msg=request.args.get("msg", ""), position=position, refresh=refresh,
-        **indents_data(request.args.get("party", "sail")),
     )
 
 def indents_download(build, extension, mimetype):

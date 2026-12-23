@@ -26,9 +26,13 @@ def send(client):
     return client.post("/api/odr", json={"columns": COLUMNS, "rows": ROWS}, headers=AUTH)
 
 
-def test_page_before_any_list(client):
-    page = client.get("/indents")
-    assert page.status_code == 200 and b"No ODR list has been received yet" in page.data
+def test_page_shows_only_the_position_report(client):
+    for _ in range(2):  # before and after an ODR list arrives
+        page = client.get("/indents")
+        assert page.status_code == 200 and b"Indent &amp; Allotment Position" in page.data
+        assert page.data.count(b'<div class="card">') == 1
+        assert b"<h2>Pending Indents</h2>" not in page.data and b"Load ODR CSV" not in page.data
+        send(client)
 
 
 def test_import_needs_token_and_headings(client):
