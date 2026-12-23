@@ -20,6 +20,8 @@ SUB_COMMODITY_ORDER = ("PCC", "MCC", "MIDLING", "MIDDLING")
 SECTION_SUB_COMMODITIES = {"Coal": ("PCC", "MCC")}
 # (plant, section) whose rake list shows each rake's siding: ISP takes imported coal at both IISD and BCME.
 SIDING_SHOWN = {("ISP", "Imported Coal")}
+# (section, source station) whose rakes all carry one sub-commodity: used until another is entered.
+SOURCE_SUB_COMMODITIES = {("Iron Ore", "FOS"): "Fines", ("Iron Ore", "SOBK"): "Lump"}
 NOT_ENTERED = "Not entered"
 MAX_NAME = 80
 TONNES_PER_WAGON = 70
@@ -45,6 +47,13 @@ def _text(value):
 def trip_key(rake):
     """What identifies one loaded trip: Rake ID, source and loading time."""
     return _text(rake.rake_id), _text(rake.sttn_from).upper(), _text(rake.ldng_time)
+
+
+def default_parts(section, source, wagons):
+    """The sub-commodity lines of a rake with none entered, where its source decides them; else none.
+    Needs the rake's wagons, as every line has a count."""
+    name = SOURCE_SUB_COMMODITIES.get((section, _text(source).upper()))
+    return [(name, wagons)] if name and wagons else []
 
 
 def check_lines(names, counts, wagons, known):

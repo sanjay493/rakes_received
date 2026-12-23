@@ -425,7 +425,7 @@
                             <div class="rm-buttons">
                                 <button type="submit" name="action" value="save">Save</button>
                                 <button type="button" class="rm-add">+ Add another</button>
-                                {% if rake.parts %}<button type="submit" name="action" value="remove">Remove entry</button>{% endif %}
+                                {% if rake.has_entry %}<button type="submit" name="action" value="remove">Remove entry</button>{% endif %}
                             </div>
                         </form>
                     </details>

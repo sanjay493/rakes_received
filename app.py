@@ -1980,7 +1980,9 @@ def raw_material_data(plant="", missing_only=False, keep=""):
         rake.section = raw_material_section(rake)
         rake.wagons = raw_rules.wagon_count(rake.totl_unts)
         rake.wagon_type = " ".join(str(part) for part in (rake.wagons, (rake.load_type or "").strip()) if part) or "\u2014"
-        rake.parts = entries.get(trip, []) if trip[0] else []
+        saved_parts = entries.get(trip, []) if trip[0] else []
+        rake.has_entry = bool(saved_parts)
+        rake.parts = saved_parts or raw_rules.default_parts(rake.section, rake.sttn_from, rake.wagons)
         rake.check_wagons = bool(rake.parts) and rake.wagons is not None and sum(n for _, n in rake.parts) != rake.wagons
         rake.can_enter = bool(trip[0])
         rake.anchor = rake_anchor(trip)
@@ -2361,7 +2363,8 @@ def received_sub_commodity_data(plant="", start_text="", end_text=""):
             wagons=rake.totl_unts,
             transit_hrs=rake.transit_time_hrs,
             rake_id=link[0] if linked else None,
-            parts=entries.get(link, []) if linked else [],
+            parts=(entries.get(link) or raw_rules.default_parts(
+                sections[rake.commodity], rake.sttn_from, rake.totl_unts)) if linked else [],
             # Why a rake has no sub-commodity: not entered, or its trip not found for sure.
             reason=raw_rules.NOT_ENTERED if linked else
                    "Not found in In-Bound lists" if link == raw_rules.NOT_LINKED else "Unclear: two rakes fit",

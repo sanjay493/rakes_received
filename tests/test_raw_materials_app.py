@@ -158,6 +158,25 @@ def test_save_edit_and_remove_a_mixed_rake(client):
     assert parts() == {"R1": []}
 
 
+def test_kiriburu_ore_gets_its_sub_commodity_by_source(client):
+    send(client, rake("F", src="FOS"), rake("L", src="SOBK"), rake("OTHER"), rake("COAL", src="FOS", cmdt="STC"),
+         rake("NO-COUNT", src="FOS", units=""))
+    assert parts() == {"F": [("Fines", 58)], "L": [("Lump", 58)], "OTHER": [], "COAL": [], "NO-COUNT": []}
+    assert sorted(listed(missing_only=True)) == ["COAL", "NO-COUNT", "OTHER"]
+    page = client.get("/raw_materials").get_data(as_text=True)
+    assert 'value="Fines"' in page and 'value="Lump"' in page
+    assert "Remove entry" not in page  # Nothing is saved, so there is nothing to remove
+
+
+def test_saved_entry_overrides_the_one_by_source(client):
+    send(client, rake("F", src="FOS"))
+    save(client, ["Fines", "Lump"], ["30", "28"], rake_id="F", sttn_from="FOS")
+    assert parts() == {"F": [("Fines", 30), ("Lump", 28)]}
+    assert "Remove entry" in client.get("/raw_materials").get_data(as_text=True)
+    save(client, [], [], rake_id="F", sttn_from="FOS", action="remove")
+    assert parts() == {"F": [("Fines", 58)]}
+
+
 def test_invalid_entry_keeps_what_was_typed(client):
     send(client, rake())
     reply = save(client, ["Typed Grade"], ["10"])
@@ -412,6 +431,12 @@ def test_received_rake_gets_the_sub_commodity_entered_on_the_way(received_client
 def test_received_dates_that_cant_be_used_show_the_last_7_days(client, start, end, error):
     data = by_sub_commodity(start_text=start, end_text=end)
     assert error in data["error"] and (data["end"] - data["start"]).days == 6
+
+
+def test_received_rake_gets_its_sub_commodity_by_source(client):
+    send(client, rake(src="SOBK", ldng="30-11-2026 20:00", dept="01-12-2026 10:00"))
+    add_received(sttn_from="SOBK")
+    assert [(r.rake_id, r.parts) for r in by_sub_commodity()["rakes"]] == [("R1", [("Lump", 58)])]
 
 
 def test_received_page_and_downloads(received_client):
